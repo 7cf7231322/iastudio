@@ -193,18 +193,48 @@ impl FileTree {
     fn ui(&mut self, ui: &mut egui::Ui, active: Option<&Path>, open: &mut Option<PathBuf>) {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         if self.is_dir {
-            egui::CollapsingHeader::new(name.as_ref())
+            egui::CollapsingHeader::new(RichText::new(name.as_ref()).size(13.0))
                 .id_salt(&self.path)
                 .show(ui, |ui| {
                     for child in self.children.get_or_insert_with(|| Self::scan(&self.path)) {
                         child.ui(ui, active, open);
                     }
                 });
-        } else if ui
-            .selectable_label(active == Some(self.path.as_path()), name.as_ref())
-            .clicked()
-        {
-            *open = Some(self.path.clone());
+        } else {
+            let (glyph, color) = match self.path.extension().and_then(|ext| ext.to_str()) {
+                Some("rs") => ("Rs", Color32::from_rgb(235, 159, 119)),
+                Some("toml" | "lock" | "json" | "yml") => ("{}", Color32::from_rgb(232, 199, 110)),
+                Some("md" | "txt") => ("Md", Color32::from_rgb(138, 187, 240)),
+                Some("js" | "cjs") => ("JS", Color32::from_rgb(238, 215, 106)),
+                Some("png" | "jpg" | "svg") => ("Im", Color32::from_rgb(214, 159, 232)),
+                _ => ("·", MUTED),
+            };
+            let mut row = egui::text::LayoutJob::default();
+            row.append(
+                glyph,
+                0.0,
+                egui::TextFormat {
+                    font_id: egui::FontId::monospace(11.0),
+                    color,
+                    ..Default::default()
+                },
+            );
+            row.append(
+                name.as_ref(),
+                9.0,
+                egui::TextFormat {
+                    font_id: egui::FontId::proportional(13.0),
+                    color: ui.visuals().text_color(),
+                    ..Default::default()
+                },
+            );
+            if ui
+                .selectable_label(active == Some(self.path.as_path()), row)
+                .on_hover_text(self.path.display().to_string())
+                .clicked()
+            {
+                *open = Some(self.path.clone());
+            }
         }
     }
 }
@@ -1239,53 +1269,90 @@ impl Studio {
     }
 
     fn explore(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("commandes-laterales")
+            .exact_width(43.0)
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(self.settings.theme.surface())
+                    .inner_margin(egui::Margin::symmetric(4, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    if rail_button(ui, "files", self.show_files, "Explorateur").clicked() {
+                        self.show_files = !self.show_files;
+                    }
+                    if rail_button(ui, "search", self.show_palette, "Rechercher une commande")
+                        .clicked()
+                    {
+                        self.show_palette = true;
+                    }
+                    if rail_button(ui, "team", self.show_team, "Chat et agents").clicked() {
+                        self.show_team = !self.show_team;
+                    }
+                });
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    if rail_button(ui, "settings", self.show_settings, "Paramètres").clicked() {
+                        self.show_settings = true;
+                    }
+                });
+            });
         if !self.show_files {
             return;
         }
-        if !self.search.trim().is_empty() {
-            self.filter.clone_from(&self.search);
-        }
         egui::SidePanel::left("explorateur")
-            .default_width(255.0)
+            .default_width(250.0)
             .width_range(180.0..=420.0)
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal(|ui| {
-                    ui.heading("Explorateur");
-                    if ui.small_button("Actualiser").clicked() {
-                        self.tree = FileTree::scan(&self.project);
-                    }
+                    ui.label(RichText::new("Explorateur").size(13.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("…", |ui| {
+                            if ui.button("Actualiser").clicked() {
+                                self.tree = FileTree::scan(&self.project);
+                                ui.close();
+                            }
+                            if ui.button("Nouveau fichier…").clicked() {
+                                self.new_file();
+                                ui.close();
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.filter)
+                                    .hint_text("Filtrer à la racine"),
+                            );
+                        });
+                    });
                 });
-                ui.label(
-                    RichText::new(
-                        self.project
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy(),
-                    )
-                    .color(self.settings.theme.accent())
-                    .strong(),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.filter).hint_text("Filtrer à la racine"),
-                );
-                ui.separator();
+                ui.add_space(6.0);
+                let root_title = self
+                    .project
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
                 let active = self.active.map(|index| self.docs[index].path.as_path());
                 let mut open = None;
                 let filter = self.filter.to_lowercase();
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for entry in &mut self.tree {
-                        if filter.is_empty()
-                            || entry
-                                .path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .to_lowercase()
-                                .contains(&filter)
-                        {
-                            entry.ui(ui, active, &mut open);
-                        }
-                    }
+                    egui::CollapsingHeader::new(RichText::new(root_title).strong())
+                        .id_salt(&self.project)
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for entry in &mut self.tree {
+                                if filter.is_empty()
+                                    || entry
+                                        .path
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .to_lowercase()
+                                        .contains(&filter)
+                                {
+                                    entry.ui(ui, active, &mut open);
+                                }
+                            }
+                        });
                 });
                 if let Some(path) = open {
                     self.open_file(path);
@@ -2930,6 +2997,54 @@ impl Studio {
         }
         self.show_palette = open;
     }
+}
+
+fn rail_button(ui: &mut egui::Ui, icon: &str, active: bool, label: &str) -> egui::Response {
+    let response = ui.add_sized([33.0, 34.0], egui::Button::new("").selected(active));
+    let painter = ui.painter();
+    let center = response.rect.center();
+    let stroke = egui::Stroke::new(
+        1.35_f32,
+        if active {
+            ui.visuals().text_color()
+        } else {
+            MUTED
+        },
+    );
+    let point = |x, y| center + egui::vec2(x, y);
+    let line = |x, y, a, b| painter.line_segment([point(x, y), point(a, b)], stroke);
+    let outline = |x, y, a, b| {
+        painter.rect_stroke(
+            egui::Rect::from_min_max(point(x, y), point(a, b)),
+            2,
+            stroke,
+            egui::StrokeKind::Inside,
+        )
+    };
+    match icon {
+        "files" => {
+            outline(-6.0, -7.0, 3.0, 5.0);
+            line(6.0, -3.0, 6.0, 8.0);
+            line(6.0, 8.0, -3.0, 8.0);
+        }
+        "search" => {
+            painter.circle_stroke(point(-2.0, -2.0), 5.0, stroke);
+            line(2.0, 2.0, 7.0, 7.0);
+        }
+        "team" => {
+            outline(-7.0, -6.0, 7.0, 4.0);
+            line(-4.0, 4.0, -4.0, 8.0);
+            line(-4.0, 8.0, 0.0, 4.0);
+        }
+        _ => {
+            painter.circle_stroke(center, 2.4, stroke);
+            for y in [-5.0, 0.0, 5.0] {
+                line(-8.0, y, -4.0, y);
+                line(4.0, y, 8.0, y);
+            }
+        }
+    }
+    response.on_hover_text(label)
 }
 
 fn provider_name(provider: Provider) -> &'static str {
