@@ -29,11 +29,18 @@ jobs:
       - name: Create Windows installer
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
-        run: '& "$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss "/DAppVersion=${{ github.ref_name }}"'
+        run: |
+          $compiler = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $compiler) { throw "ISCC.exe introuvable" }
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          & $compiler.FullName installer/Studio-IA.iss "/DAppVersion=$version"
+          exit $LASTEXITCODE
       - name: Publish release assets
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
             target/x86_64-pc-windows-msvc/release/equipe-ia-studio.exe
             dist/Studio-IA-Setup.exe
