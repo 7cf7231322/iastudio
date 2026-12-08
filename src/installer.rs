@@ -1,8 +1,46 @@
+use crate::engine::Provider;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Stdio,
 };
+
+fn cli_package(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Codex => "OpenAI.Codex",
+        Provider::Claude => "Anthropic.ClaudeCode",
+        Provider::Gemini => "Google.AntigravityCLI",
+    }
+}
+
+pub fn install_cli(provider: Provider) -> Result<Option<PathBuf>, String> {
+    let status = crate::engine::hidden_command(Path::new("winget.exe"))
+        .args([
+            "install",
+            "--id",
+            cli_package(provider),
+            "--exact",
+            "--source",
+            "winget",
+            "--accept-source-agreements",
+            "--accept-package-agreements",
+            "--disable-interactivity",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("Impossible de lancer WinGet : {error}"))?;
+    let path = provider.detect_winget().or_else(|| provider.detect());
+    if status.success() || (status.code() == Some(0x8A15002B_u32 as i32) && path.is_some()) {
+        Ok(path)
+    } else {
+        Err(format!(
+            "Installation WinGet interrompue (0x{:08X}).",
+            status.code().unwrap_or(-1) as u32
+        ))
+    }
+}
 
 pub fn rea_setup_script(client: &str) -> String {
     format!(
@@ -59,10 +97,12 @@ pub fn download(url: &str, filename: &str) -> Result<PathBuf, String> {
             "=https",
             "--silent",
             "--show-error",
-            "--max-time",
-            "1800",
-            "--max-filesize",
-            "2147483648",
+            "--connect-timeout",
+            "20",
+            "--speed-limit",
+            "1",
+            "--speed-time",
+            "60",
             "--output",
         ])
         .arg(temporary.path())
@@ -84,9 +124,6 @@ pub fn download(url: &str, filename: &str) -> Result<PathBuf, String> {
         .len();
     if length == 0 {
         return Err("Le téléchargement est vide.".into());
-    }
-    if length > 2_147_483_648 {
-        return Err("Le téléchargement dépasse la limite de 2 Gio.".into());
     }
     temporary
         .persist_noclobber(&destination)

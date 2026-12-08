@@ -50,6 +50,11 @@ impl Provider {
         {
             return Some(path);
         }
+        self.detect_winget()
+    }
+
+    pub fn detect_winget(self) -> Option<PathBuf> {
+        let exe = self.executable();
         let root = PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Microsoft/WinGet");
         let alias = root.join("Links").join(exe);
         if alias.is_file() {
