@@ -11,7 +11,7 @@ const MAX_PROJECT_FILES: usize = 30_000;
 const MAX_CHANGED_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PROPOSAL_BYTES: u64 = 32 * 1024 * 1024;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FileChange {
     pub path: PathBuf,
     pub before: Option<String>,
@@ -95,7 +95,7 @@ impl FileChange {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ProjectProposal {
     pub root: PathBuf,
     pub changes: Vec<FileChange>,
@@ -350,11 +350,23 @@ fn restore(proposal: &ProjectProposal, change: &FileChange) -> Result<(), String
 
 impl ProjectProposal {
     pub fn apply(&self) -> Result<(), String> {
-        if self.changes.is_empty() {
+        self.apply_changes(&(0..self.changes.len()).collect::<Vec<_>>())
+    }
+
+    pub fn apply_changes(&self, selected: &[usize]) -> Result<(), String> {
+        if selected.is_empty() {
             return Err("Il n’y a aucune modification à appliquer.".into());
         }
-        let mut targets = Vec::with_capacity(self.changes.len());
-        for change in &self.changes {
+        let mut unique = BTreeSet::new();
+        if selected
+            .iter()
+            .any(|index| *index >= self.changes.len() || !unique.insert(*index))
+        {
+            return Err("La sélection des fichiers à appliquer est invalide.".into());
+        }
+        let mut targets = Vec::with_capacity(selected.len());
+        for index in selected {
+            let change = &self.changes[*index];
             let target = checked_target(&self.root, &change.path)?;
             let current = read_optional(&target)?
                 .map(String::from_utf8)
@@ -374,7 +386,8 @@ impl ProjectProposal {
             targets.push(target);
         }
         let mut applied: Vec<usize> = Vec::new();
-        for (change, target) in self.changes.iter().zip(targets) {
+        for (index, target) in selected.iter().copied().zip(targets) {
+            let change = &self.changes[index];
             let result = match &change.after {
                 Some(contents) => atomic_write(&target, contents),
                 None => fs::remove_file(&target).map_err(|error| error.to_string()),
@@ -399,7 +412,7 @@ impl ProjectProposal {
                     ))
                 };
             }
-            applied.push(applied.len());
+            applied.push(index);
         }
         Ok(())
     }
@@ -454,6 +467,32 @@ mod tests {
         assert_eq!(
             fs::read_to_string(project.path().join("hello.txt")).unwrap(),
             "user edit"
+        );
+    }
+
+    #[test]
+    fn applies_only_the_selected_file_and_leaves_other_changes_pending() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(project.path().join("a.txt"), "old a").unwrap();
+        fs::write(project.path().join("b.txt"), "old b").unwrap();
+        let workspace = Workspace::create(project.path()).unwrap();
+        fs::write(workspace.candidate().join("a.txt"), "new a").unwrap();
+        fs::write(workspace.candidate().join("b.txt"), "new b").unwrap();
+        let proposal = workspace.proposal().unwrap();
+        let selected = proposal
+            .changes
+            .iter()
+            .position(|change| change.path == Path::new("a.txt"))
+            .unwrap();
+        proposal.apply_changes(&[selected]).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(project.path().join("a.txt")).unwrap(),
+            "new a"
+        );
+        assert_eq!(
+            fs::read_to_string(project.path().join("b.txt")).unwrap(),
+            "old b"
         );
     }
 

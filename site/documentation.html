@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111312">
+  <meta name="description" content="Documentation de Studio IA : installation, connexions aux CLI, aperçu Diff, historique local et accès SSH/REA.">
+  <title>Documentation — Studio IA</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="Studio IA, accueil">
+      <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
+        <path d="M7 10 20 3l13 7v15l-13 8L7 25z" fill="none" stroke="currentColor" stroke-width="2"/>
+        <path d="m12 13 8-5 8 5-8 5zm0 10 8-5 8 5-8 5z" fill="currentColor"/>
+      </svg>
+      <span>Studio <b>IA</b></span>
+    </a>
+    <nav aria-label="Navigation principale">
+      <a href="index.html">Accueil</a>
+      <a class="nav-current" href="documentation.html" aria-current="page">Documentation</a>
+      <a class="nav-cta" href="https://rea.tools/get-started/" rel="noreferrer">Site officiel de REA <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+
+  <main class="docs-layout">
+    <aside class="docs-nav">
+      <p class="eyebrow">Guide</p>
+      <a href="#presentation">Présentation</a>
+      <a href="#installation">Installation et lancement</a>
+      <a href="#connexions">Fournisseurs et modèles</a>
+      <a href="#diff">Examiner un Diff</a>
+      <a href="#historique">Conversations et sessions</a>
+      <a href="#distant">Hôtes distants et REA</a>
+      <a href="#donnees">Données et sécurité</a>
+      <a href="#developpement">Compiler depuis les sources</a>
+    </aside>
+
+    <article class="docs-content">
+      <p class="eyebrow">Documentation · Studio IA</p>
+      <h1>Utiliser Studio IA</h1>
+      <p class="docs-intro">Studio IA est une application de bureau Windows écrite en Rust avec eframe / egui. Son interface est native et n’embarque pas de frontend Web. Les fournisseurs sont utilisés à travers les CLI que vous avez installées et configurées.</p>
+
+      <section id="presentation">
+        <h2>Présentation</h2>
+        <p>Ouvrez un dossier de projet pour utiliser l’explorateur, l’éditeur à onglets et le panneau de chat. Les tâches peuvent être envoyées à un coordinateur et, si vous le souhaitez, à des spécialistes activés dans les paramètres.</p>
+        <ul>
+          <li>Choix du fournisseur, du modèle et du niveau d’effort.</li>
+          <li>File de tâches et suivi des sous-tâches.</li>
+          <li>Aperçu des changements avant application.</li>
+          <li>Historique local avec export Markdown et JSON.</li>
+        </ul>
+      </section>
+
+      <section id="installation">
+        <h2>Installation et lancement</h2>
+        <p>Téléchargez la version Windows dans les <a href="https://github.com/7cf7231322/iastudio/releases">Releases GitHub</a> ou compilez depuis les sources en suivant la section <a href="#developpement">Compiler depuis les sources</a>.</p>
+        <p>Au premier lancement, ouvrez un dossier de projet, puis configurez au moins une CLI depuis le panneau <strong>Connexions</strong>.</p>
+      </section>
+
+      <section id="connexions">
+        <h2>Fournisseurs et modèles</h2>
+        <p>Dans <strong>Connexions</strong>, choisissez ou détectez l’exécutable CLI installé. La connexion à un compte fournisseur s’effectue dans la CLI concernée; Studio IA ne demande pas les mots de passe de ces comptes.</p>
+        <p>Les modèles ne sont pas préinstallés. Les catalogues disponibles dépendent des CLI et des identifiants configurés. Studio IA mémorise le modèle sélectionné pour chaque fournisseur dans les paramètres locaux.</p>
+        <div class="note"><strong>À retenir</strong><span>Une sélection de modèle dans l’interface ne remplace pas l’installation de sa CLI ni l’authentification auprès du fournisseur.</span></div>
+      </section>
+
+      <section id="diff">
+        <h2>Examiner un Diff</h2>
+        <p>Lorsque l’écriture est autorisée, l’agent travaille sur une copie temporaire du projet. Le dossier d’origine reste inchangé pendant la génération de la proposition.</p>
+        <ol>
+          <li>Consultez la liste des fichiers ajoutés, modifiés ou supprimés.</li>
+          <li>Sélectionnez un fichier pour examiner son Diff.</li>
+          <li>Appliquez ou rejetez ce fichier, ou traitez toutes les modifications.</li>
+        </ol>
+        <p>Les modifications restantes restent en attente. L’application vérifie que les fichiers concernés n’ont pas changé depuis la création de l’aperçu et refuse les changements binaires. Avant d’appliquer, enregistrez les fichiers concernés ouverts dans l’éditeur.</p>
+        <div class="note"><strong>Limites</strong><span>Copie du projet : 512 Mio et 30 000 fichiers. Aperçu : 32 Mio au total et 8 Mio par fichier. Les dossiers .git, target, node_modules, .venv et venv sont exclus.</span></div>
+      </section>
+
+      <section id="historique">
+        <h2>Conversations et sessions</h2>
+        <p>L’historique Studio IA est conservé sur la machine dans <code>%LOCALAPPDATA%\Studio IA\conversations.json</code>. Utilisez le panneau <strong>Historique</strong> pour rouvrir une conversation ou exporter la conversation active au format Markdown ou JSON. Les réponses asynchrones sont rattachées à la conversation qui a lancé la tâche.</p>
+        <p>Le panneau <strong>Sessions</strong> permet aussi d’importer des historiques pris en charge ou de rechercher les sessions locales de Codex, Claude Code et Antigravity CLI. Une session jointe sert de contexte au prochain message; ses anciennes commandes ne sont pas exécutées.</p>
+        <p>La lecture des bases Antigravity nécessite Node.js 22.13 ou supérieur. Les formats texte, JSON et JSONL sont limités à 16 Mio par fichier importé.</p>
+      </section>
+
+      <section id="distant">
+        <h2>Hôtes distants et REA</h2>
+        <p>Les profils distants utilisent OpenSSH. Le test de connexion est non interactif; une connexion interactive s’ouvre dans une console externe. Les profils enregistrent les métadonnées et le chemin de la clé, pas le contenu des clés ou des mots de passe.</p>
+        <p>Studio IA ne fournit pas de daemon Studio IA à installer sur l’hôte. Après confirmation, l’action d’installation distante exécute la procédure REA prévue pour le client choisi. REA nécessite une version de Node.js prise en charge : consultez les <a href="https://rea.tools/get-started/" rel="noreferrer">prérequis officiels de REA</a> avant l’installation.</p>
+      </section>
+
+      <section id="donnees">
+        <h2>Données et sécurité</h2>
+        <p>Les paramètres et l’historique sont stockés localement sous le dossier Studio IA de <code>%LOCALAPPDATA%</code>. Les secrets ne doivent pas être placés dans les profils d’hôtes. Les opérations d’écriture sur le projet nécessitent une autorisation explicite, puis une confirmation dans l’aperçu Diff.</p>
+        <p>Le téléchargement HTTPS explicite enregistre un fichier sans l’exécuter. Vérifiez la provenance et le contenu de tout outil téléchargé avant de l’utiliser.</p>
+      </section>
+
+      <section id="developpement">
+        <h2>Compiler depuis les sources</h2>
+        <p>Installez Rust stable, la cible Windows MSVC et les outils de compilation Visual C++. Depuis le dossier du projet :</p>
+        <pre><code>rustup target add x86_64-pc-windows-msvc
+cargo fmt --all -- --check
+cargo test --locked --target x86_64-pc-windows-msvc
+cargo build --locked --release --target x86_64-pc-windows-msvc</code></pre>
+        <p>L’exécutable est généré dans <code>target\x86_64-pc-windows-msvc\release\equipe-ia-studio.exe</code>. Pour produire l’installateur Windows, installez Inno Setup 6 puis lancez :</p>
+        <pre><code>&amp; "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss</code></pre>
+        <p>Le workflow Windows du dépôt exécute les tests et publie les artefacts lors d’un tag de version.</p>
+      </section>
+      <a class="back-link" href="index.html">← Retour à l’accueil</a>
+    </article>
+  </main>
+
+  <footer class="footer">
+    <a class="brand" href="index.html"><span class="brand-mark small-mark" aria-hidden="true">S</span><span>Studio <b>IA</b></span></a>
+    <p>Application native Rust · Documentation en français</p>
+    <a href="https://rea.tools/get-started/" rel="noreferrer">Documentation REA <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>
