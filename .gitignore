@@ -1,0 +1,11 @@
+/target/
+/dist/
+*.pdb
+*.ilk
+*.obj
+*.exe
+*.msi
+*.log
+.env
+.env.*
+!.env.example

@@ -1,0 +1,3068 @@
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
+mod engine;
+mod installer;
+mod models;
+mod optimizer;
+mod project_diff;
+mod rea;
+mod remote;
+mod sessions;
+mod settings;
+mod studio_builder;
+mod theme;
+
+use eframe::egui::{self, Color32, RichText};
+use engine::{Agent, Event, Integrations, Provider, Run, Step};
+use optimizer::Preset;
+use std::{
+    env, fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::Duration,
+};
+
+const MUTED: Color32 = Color32::from_rgb(159, 174, 193);
+
+fn main() -> eframe::Result<()> {
+    let logo = logo_image();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1320.0, 720.0])
+        .with_min_inner_size([980.0, 620.0]);
+    if let Some(icon) = &logo {
+        viewport = viewport.with_icon(Arc::new(icon.clone()));
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Studio IA",
+        options,
+        Box::new(move |cc| {
+            let texture = logo.map(|icon| {
+                cc.egui_ctx.load_texture(
+                    "studio-ia",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [icon.width as usize, icon.height as usize],
+                        &icon.rgba,
+                    ),
+                    egui::TextureOptions::LINEAR,
+                )
+            });
+            let studio = Studio::new(texture);
+            studio.settings.theme.apply(&cc.egui_ctx);
+            Ok(Box::new(studio))
+        }),
+    )
+}
+
+fn logo_image() -> Option<egui::IconData> {
+    let image = image::load_from_memory(include_bytes!("../assets/Studio-IA-logo.png"))
+        .ok()?
+        .thumbnail(128, 128)
+        .to_rgba8();
+    Some(egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    })
+}
+
+fn connection_settings() -> Option<PathBuf> {
+    env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|dir| dir.join("Studio IA").join("connections.json"))
+}
+
+fn load_connections() -> [Option<PathBuf>; 3] {
+    connection_settings()
+        .and_then(|path| fs::read(&path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| Provider::ALL.map(Provider::detect))
+}
+
+struct Document {
+    path: PathBuf,
+    saved: String,
+    text: String,
+    bom: bool,
+}
+
+impl Document {
+    fn open(path: PathBuf) -> Result<Self, String> {
+        if fs::metadata(&path)
+            .map_err(|error| error.to_string())?
+            .len()
+            > 2 * 1024 * 1024
+        {
+            return Err("L’éditeur accepte les fichiers texte de 2 Mio maximum.".into());
+        }
+        let source = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        if source.contains('\0') {
+            return Err("Ce fichier n’est pas du texte UTF-8.".into());
+        }
+        let bom = source.starts_with('\u{feff}');
+        let text = source.trim_start_matches('\u{feff}').to_owned();
+        Ok(Self {
+            path,
+            saved: text.clone(),
+            text,
+            bom,
+        })
+    }
+
+    fn dirty(&self) -> bool {
+        self.text != self.saved
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        if !self.dirty() {
+            return Ok(());
+        }
+        let current = fs::read_to_string(&self.path).map_err(|error| error.to_string())?;
+        if current.trim_start_matches('\u{feff}') != self.saved
+            || current.starts_with('\u{feff}') != self.bom
+        {
+            return Err(
+                "Le fichier a changé sur le disque. Copie tes modifications avant de le rouvrir."
+                    .into(),
+            );
+        }
+        let parent = self.path.parent().ok_or("Dossier parent introuvable.")?;
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
+        if self.bom {
+            temporary
+                .write_all("\u{feff}".as_bytes())
+                .map_err(|error| error.to_string())?;
+        }
+        temporary
+            .write_all(self.text.as_bytes())
+            .map_err(|error| error.to_string())?;
+        temporary
+            .as_file()
+            .sync_all()
+            .map_err(|error| error.to_string())?;
+        temporary
+            .persist(&self.path)
+            .map_err(|error| error.to_string())?;
+        self.saved.clone_from(&self.text);
+        Ok(())
+    }
+}
+
+struct FileTree {
+    path: PathBuf,
+    is_dir: bool,
+    children: Option<Vec<FileTree>>,
+}
+
+impl FileTree {
+    fn scan(path: &Path) -> Vec<Self> {
+        let mut entries: Vec<_> = fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let kind = entry.file_type().ok()?;
+                if kind.is_symlink() || entry.file_name() == ".git" {
+                    return None;
+                }
+                Some(Self {
+                    path: entry.path(),
+                    is_dir: kind.is_dir(),
+                    children: None,
+                })
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.path.file_name().cmp(&b.path.file_name()))
+        });
+        entries
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, active: Option<&Path>, open: &mut Option<PathBuf>) {
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        if self.is_dir {
+            egui::CollapsingHeader::new(name.as_ref())
+                .id_salt(&self.path)
+                .show(ui, |ui| {
+                    for child in self.children.get_or_insert_with(|| Self::scan(&self.path)) {
+                        child.ui(ui, active, open);
+                    }
+                });
+        } else if ui
+            .selectable_label(active == Some(self.path.as_path()), name.as_ref())
+            .clicked()
+        {
+            *open = Some(self.path.clone());
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TeamTab {
+    Chat,
+    Board,
+    Journal,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Themes,
+    Optimizer,
+    AgentsSkills,
+    Remote,
+    Rea,
+    Downloads,
+}
+enum RemoteAction {
+    Test,
+    Install(String),
+}
+struct ChatMessage {
+    label: String,
+    text: String,
+    user: bool,
+}
+
+type ModelResult = (Provider, PathBuf, Result<Vec<models::Model>, String>);
+
+struct Studio {
+    logo: Option<egui::TextureHandle>,
+    project: PathBuf,
+    tree: Vec<FileTree>,
+    docs: Vec<Document>,
+    active: Option<usize>,
+    file_history: Vec<PathBuf>,
+    history_cursor: usize,
+    filter: String,
+    connections: [Option<PathBuf>; 3],
+    quotas: [String; 3],
+    quota_updates: Vec<Receiver<(Provider, String)>>,
+    agents: Vec<Agent>,
+    director: Provider,
+    model: String,
+    catalogues: [Vec<models::Model>; 3],
+    catalogue_notes: [String; 3],
+    catalogue_requested: [bool; 3],
+    catalogue_updates: Vec<Receiver<ModelResult>>,
+    custom_model: bool,
+    effort: u8,
+    debate: bool,
+    team_mode: bool,
+    apply: bool,
+    fallback: bool,
+    timeout: u64,
+    integrations: Integrations,
+    task: String,
+    chat: Vec<ChatMessage>,
+    steps: Vec<Step>,
+    selected_step: Option<usize>,
+    journal: Vec<String>,
+    sessions: Vec<sessions::Session>,
+    session_preview: usize,
+    discovery: Option<Receiver<Vec<sessions::Session>>>,
+    discovered: bool,
+    events: Option<Receiver<Event>>,
+    pending_proposal: Option<project_diff::ProjectProposal>,
+    selected_diff: usize,
+    previous_run: Option<Run>,
+    retrying: bool,
+    status: String,
+    error: bool,
+    show_files: bool,
+    show_team: bool,
+    show_connections: bool,
+    show_agents: bool,
+    show_sessions: bool,
+    show_settings: bool,
+    settings_tab: SettingsTab,
+    settings: settings::Settings,
+    catalog: studio_builder::Catalog,
+    selected_skills: Vec<String>,
+    remote_status: String,
+    remote_updates: Vec<Receiver<Result<String, String>>>,
+    download_url: String,
+    download_filename: String,
+    download_status: String,
+    download_updates: Vec<Receiver<Result<PathBuf, String>>>,
+    search: String,
+    show_palette: bool,
+    confirm_remote_install: bool,
+    tab: TeamTab,
+}
+
+impl Studio {
+    fn selected_route(&self) -> optimizer::Route {
+        self.settings
+            .custom_preset
+            .as_ref()
+            .and_then(|name| {
+                self.catalog
+                    .presets
+                    .iter()
+                    .find(|preset| &preset.name == name)
+            })
+            .map(|preset| optimizer::Route {
+                effort: preset.effort.min(2),
+                timeout_secs: preset.timeout_secs.clamp(20, 300),
+                fallback: preset.fallback,
+            })
+            .unwrap_or_else(|| self.settings.preset.route())
+    }
+
+    fn new(logo: Option<egui::TextureHandle>) -> Self {
+        let (settings, settings_error) = match settings::load() {
+            Ok(settings) => (settings, None),
+            Err(error) => (settings::Settings::default(), Some(error)),
+        };
+        let (catalog, catalog_error) = match studio_builder::load() {
+            Ok(catalog) => (catalog, None),
+            Err(error) => (studio_builder::Catalog::default(), Some(error)),
+        };
+        let startup_error = settings_error.or(catalog_error);
+        let has_startup_error = startup_error.is_some();
+        let project = env::args_os()
+            .nth(1)
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir())
+            .or_else(|| env::current_dir().ok())
+            .unwrap_or_default();
+        Self {
+            tree: FileTree::scan(&project),
+            project,
+            logo,
+            docs: Vec::new(),
+            active: None,
+            file_history: Vec::new(),
+            history_cursor: 0,
+            filter: String::new(),
+            connections: load_connections(),
+            quotas: std::array::from_fn(|_| "Quota non vérifié".into()),
+            quota_updates: Vec::new(),
+            agents: vec![
+                Agent {
+                    name: "Vérification".into(),
+                    provider: Provider::Gemini,
+                    model: String::new(),
+                    role: "Identifier les risques et les tests utiles.".into(),
+                    instructions: String::new(),
+                    effort: None,
+                    allow_tools: false,
+                },
+                Agent {
+                    name: "Architecture".into(),
+                    provider: Provider::Codex,
+                    model: String::new(),
+                    role: "Proposer une implémentation et comparer les compromis.".into(),
+                    instructions: String::new(),
+                    effort: None,
+                    allow_tools: false,
+                },
+            ],
+            director: Provider::Codex,
+            model: String::new(),
+            catalogues: [Vec::new(), Vec::new(), models::claude_aliases()],
+            catalogue_notes: std::array::from_fn(|_| String::new()),
+            catalogue_requested: [false; 3],
+            catalogue_updates: Vec::new(),
+            custom_model: false,
+            effort: 1,
+            debate: true,
+            team_mode: false,
+            apply: false,
+            fallback: false,
+            timeout: 120,
+            integrations: Integrations::default(),
+            task: String::new(),
+            chat: Vec::new(),
+            steps: Vec::new(),
+            selected_step: None,
+            journal: Vec::new(),
+            sessions: Vec::new(),
+            session_preview: 0,
+            discovery: None,
+            discovered: false,
+            events: None,
+            pending_proposal: None,
+            selected_diff: 0,
+            previous_run: None,
+            retrying: false,
+            status: startup_error.unwrap_or_else(|| "Prêt".into()),
+            error: has_startup_error,
+            show_files: true,
+            show_team: true,
+            show_connections: false,
+            show_agents: false,
+            show_sessions: false,
+            show_settings: false,
+            settings_tab: SettingsTab::Themes,
+            settings,
+            catalog,
+            selected_skills: Vec::new(),
+            remote_status: String::new(),
+            remote_updates: Vec::new(),
+            download_url: String::new(),
+            download_filename: String::new(),
+            download_status: String::new(),
+            download_updates: Vec::new(),
+            search: String::new(),
+            show_palette: false,
+            confirm_remote_install: false,
+            tab: TeamTab::Chat,
+        }
+    }
+
+    fn status(&mut self, text: impl Into<String>, error: bool) {
+        self.status = text.into();
+        self.error = error;
+    }
+
+    fn open_folder(&mut self) {
+        if self.pending_proposal.is_some() {
+            self.status(
+                "Applique ou refuse l’aperçu avant de changer de projet.",
+                true,
+            );
+            return;
+        }
+        if self.events.is_some() {
+            self.status(
+                "Attends la fin du message avant de changer de projet.",
+                true,
+            );
+            return;
+        }
+        if self.docs.iter().any(Document::dirty) {
+            self.status(
+                "Enregistre les fichiers modifiés avant de changer de projet.",
+                true,
+            );
+            return;
+        }
+        if let Some(path) = rfd::FileDialog::new()
+            .set_directory(&self.project)
+            .pick_folder()
+        {
+            self.tree = FileTree::scan(&path);
+            self.project = path;
+            self.docs.clear();
+            self.active = None;
+            self.file_history.clear();
+            self.history_cursor = 0;
+            self.chat.clear();
+            self.steps.clear();
+            self.journal.clear();
+            self.selected_step = None;
+            self.previous_run = None;
+            for session in &mut self.sessions {
+                session.attached = false;
+            }
+            self.tab = TeamTab::Chat;
+            self.status("Dossier ouvert", false);
+        }
+    }
+
+    fn open_file(&mut self, path: PathBuf) {
+        if self.activate_file(path.clone())
+            && self.file_history.get(self.history_cursor) != Some(&path)
+        {
+            self.file_history.truncate(self.history_cursor + 1);
+            self.file_history.push(path);
+            self.history_cursor = self.file_history.len() - 1;
+        }
+    }
+
+    fn navigate_files(&mut self, offset: isize) {
+        let Some(next) = self.history_cursor.checked_add_signed(offset) else {
+            return;
+        };
+        if let Some(path) = self.file_history.get(next).cloned()
+            && self.activate_file(path)
+        {
+            self.history_cursor = next;
+        }
+    }
+
+    fn activate_file(&mut self, path: PathBuf) -> bool {
+        if let Some(index) = self.docs.iter().position(|doc| doc.path == path) {
+            self.active = Some(index);
+            return true;
+        }
+        match Document::open(path) {
+            Ok(doc) => {
+                self.active = Some(self.docs.len());
+                self.docs.push(doc);
+                self.status("Fichier ouvert", false);
+                true
+            }
+            Err(error) => {
+                self.status(error, true);
+                false
+            }
+        }
+    }
+
+    fn new_file(&mut self) {
+        if self.events.is_some() {
+            self.status("Attends la fin du message avant de créer un fichier.", true);
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .set_directory(&self.project)
+            .save_file()
+        else {
+            return;
+        };
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => self.open_file(path),
+            Err(error) => self.status(format!("Fichier non créé : {error}"), true),
+        }
+    }
+
+    fn save(&mut self) {
+        if let Some(index) = self.active {
+            match self.docs[index].save() {
+                Ok(()) => self.status("Fichier enregistré", false),
+                Err(error) => self.status(error, true),
+            }
+        }
+    }
+
+    fn apply_proposal(&mut self) {
+        let Some(proposal) = self.pending_proposal.clone() else {
+            return;
+        };
+        if self.docs.iter().any(|doc| {
+            doc.dirty()
+                && proposal
+                    .changes
+                    .iter()
+                    .any(|change| doc.path == proposal.root.join(&change.path))
+        }) {
+            self.status(
+                "Enregistre ou ferme les fichiers ouverts modifiés avant d’appliquer le diff.",
+                true,
+            );
+            return;
+        }
+        match proposal.apply() {
+            Ok(()) => {
+                for change in &proposal.changes {
+                    let path = proposal.root.join(&change.path);
+                    if let Some(index) = self.docs.iter().position(|doc| doc.path == path) {
+                        if let Some(contents) = &change.after {
+                            self.docs[index].text.clone_from(contents);
+                            self.docs[index].saved.clone_from(contents);
+                        } else {
+                            self.docs.remove(index);
+                            self.active = match self.active {
+                                Some(active) if active == index => self.docs.len().checked_sub(1),
+                                Some(active) if active > index => Some(active - 1),
+                                active => active,
+                            };
+                        }
+                    }
+                }
+                self.pending_proposal = None;
+                self.tree = FileTree::scan(&self.project);
+                self.status(
+                    format!(
+                        "{} fichier(s) modifié(s) après confirmation.",
+                        proposal.changes.len()
+                    ),
+                    false,
+                );
+            }
+            Err(error) => self.status(error, true),
+        }
+    }
+
+    fn reject_proposal(&mut self) {
+        self.pending_proposal = None;
+        self.selected_diff = 0;
+        self.status(
+            "Modifications proposées rejetées; le projet reste inchangé.",
+            false,
+        );
+    }
+
+    fn launch(&mut self) {
+        if self.pending_proposal.is_some() {
+            self.status(
+                "Applique ou refuse l’aperçu précédent avant une nouvelle tâche.",
+                true,
+            );
+            return;
+        }
+        if self.events.is_some() || self.task.trim().is_empty() {
+            return;
+        }
+        if self.connections[self.director as usize].is_none() {
+            self.show_connections = true;
+            self.status("Configure la connexion du coordinateur.", true);
+            return;
+        }
+        if self.apply && self.connections[Provider::Codex as usize].is_none() {
+            self.status(
+                "Choisis un exécutable Codex pour autoriser les modifications.",
+                true,
+            );
+            return;
+        }
+        if self.apply && self.docs.iter().any(Document::dirty) {
+            self.status(
+                "Enregistre les fichiers ouverts avant de lancer une modification.",
+                true,
+            );
+            return;
+        }
+        let specialists = self
+            .agents
+            .iter()
+            .filter(|agent| {
+                self.team_mode
+                    && !agent.name.trim().is_empty()
+                    && !agent.role.trim().is_empty()
+                    && self.connections[agent.provider as usize].is_some()
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut names = std::collections::HashSet::new();
+        if specialists
+            .iter()
+            .any(|agent| agent.name == "Renfort" || !names.insert(&agent.name))
+        {
+            self.status(
+                "Utilise un nom différent pour chaque spécialiste. Renfort est réservé.",
+                true,
+            );
+            return;
+        }
+        let prior_chat = self
+            .chat
+            .iter()
+            .rev()
+            .take(10)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|message| format!("{}\n{}", message.label, sessions::tail(&message.text, 1100)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let attached = self
+            .sessions
+            .iter()
+            .filter(|session| session.attached)
+            .take(3)
+            .map(|session| {
+                format!(
+                    "{}\n{}",
+                    session.title,
+                    sessions::tail(&session.transcript, 4200)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let history = [prior_chat, attached]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let skill_context = self
+            .catalog
+            .skills
+            .iter()
+            .filter(|skill| skill.active && self.selected_skills.contains(&skill.name))
+            .map(|skill| {
+                format!(
+                    "### {}\n{}\n{}",
+                    skill.name, skill.description, skill.instructions
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let task = if skill_context.is_empty() {
+            self.task.trim().to_owned()
+        } else {
+            format!(
+                "{}\n\nCompétences activées (consignes) :\n{}",
+                self.task.trim(),
+                skill_context
+            )
+        };
+        let run = Run {
+            project: self.project.clone(),
+            task,
+            history,
+            director: Agent {
+                name: "Coordinateur".into(),
+                provider: self.director,
+                model: self.model.clone(),
+                role: String::new(),
+                instructions: self.catalog.project_instructions.clone(),
+                effort: None,
+                allow_tools: true,
+            },
+            specialists,
+            connections: self.connections.clone(),
+            debate: self.team_mode && self.debate,
+            apply: self.apply,
+            timeout: Duration::from_secs(self.timeout),
+            effort: self.effort,
+            fallback: self.fallback,
+            integrations: self.integrations.clone(),
+            quota_blocked: Default::default(),
+            model_efforts: self.catalogues[Provider::Codex as usize]
+                .iter()
+                .map(|model| (model.id.clone(), model.efforts.clone()))
+                .collect(),
+        };
+        for session in &mut self.sessions {
+            session.attached = false;
+        }
+        self.steps.clear();
+        self.journal.clear();
+        self.selected_step = None;
+        self.chat.push(ChatMessage {
+            label: "Vous".into(),
+            text: std::mem::take(&mut self.task),
+            user: true,
+        });
+        self.tab = TeamTab::Chat;
+        self.previous_run = Some(run.clone());
+        self.retrying = false;
+        let (sender, receiver) = mpsc::channel();
+        self.events = Some(receiver);
+        self.status("Orchestration en cours", false);
+        thread::spawn(move || engine::orchestrate(&run, &sender));
+    }
+
+    fn retry(&mut self, step: Step) {
+        if self.events.is_some() || !step.retryable {
+            return;
+        }
+        let Some(mut run) = self.previous_run.clone() else {
+            return;
+        };
+        run.connections = self.connections.clone();
+        run.quota_blocked = Default::default();
+        self.retrying = true;
+        let (sender, receiver) = mpsc::channel();
+        self.events = Some(receiver);
+        self.status(format!("Relance de {}", step.agent.name), false);
+        thread::spawn(move || engine::retry(&run, step, &sender));
+    }
+
+    fn refresh_catalogue(&mut self, provider: Provider) {
+        let index = provider as usize;
+        self.catalogue_requested[index] = true;
+        let Some(path) = self.connections[index].clone() else {
+            self.catalogue_notes[index] = "Configure d’abord la connexion.".into();
+            return;
+        };
+        self.catalogue_notes[index] = "Chargement des modèles…".into();
+        let (sender, receiver) = mpsc::channel();
+        self.catalogue_updates.push(receiver);
+        thread::spawn(move || {
+            let result = models::discover(provider, &path);
+            let _ = sender.send((provider, path, result));
+        });
+    }
+
+    fn find_sessions(&mut self) {
+        if self.discovery.is_some() {
+            return;
+        }
+        self.discovered = true;
+        let (sender, receiver) = mpsc::channel();
+        self.discovery = Some(receiver);
+        thread::spawn(move || {
+            let _ = sender.send(sessions::discover());
+        });
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        for provider in Provider::ALL {
+            if !self.catalogue_requested[provider as usize] {
+                self.refresh_catalogue(provider);
+            }
+        }
+        let catalogues = &mut self.catalogues;
+        let notes = &mut self.catalogue_notes;
+        let connections = &self.connections;
+        self.catalogue_updates
+            .retain(|receiver| match receiver.try_recv() {
+                Ok((provider, path, result)) => {
+                    let index = provider as usize;
+                    if connections[index].as_ref() == Some(&path) {
+                        match result {
+                            Ok(models) => {
+                                notes[index] = format!("{} modèles annoncés", models.len());
+                                catalogues[index] = models;
+                            }
+                            Err(error) => notes[index] = error,
+                        }
+                    }
+                    false
+                }
+                Err(mpsc::TryRecvError::Disconnected) => false,
+                Err(mpsc::TryRecvError::Empty) => true,
+            });
+        if let Some(receiver) = &self.discovery {
+            match receiver.try_recv() {
+                Ok(sessions) => {
+                    for session in sessions {
+                        if !self
+                            .sessions
+                            .iter()
+                            .any(|existing| existing.source == session.source)
+                            && self.sessions.len() < 60
+                        {
+                            self.sessions.push(session);
+                        }
+                    }
+                    self.discovery = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.discovery = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if !self.catalogue_updates.is_empty() || self.discovery.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+        let mut finished = false;
+        let mut status = None;
+        let channel = self.events.take();
+        if let Some(channel) = channel {
+            for event in channel.try_iter() {
+                match event {
+                    Event::Step(step) => {
+                        if let Some(index) = self.steps.iter().position(|other| {
+                            other.agent.name == step.agent.name && other.phase == step.phase
+                        }) {
+                            self.steps[index] = step;
+                        } else {
+                            self.steps.push(step);
+                        }
+                    }
+                    Event::Log(line) => self.journal.push(line),
+                    Event::Quota(provider, status) => {
+                        self.journal
+                            .push(format!("{} · {status}", provider.label()));
+                        self.quotas[provider as usize] = status;
+                    }
+                    Event::Proposal(proposal) => {
+                        self.selected_diff = 0;
+                        self.pending_proposal = Some(proposal);
+                        status = Some((
+                            "Vérifie l’aperçu Diff avant d’appliquer les changements.".into(),
+                            false,
+                        ));
+                    }
+                    Event::Finished(result) => {
+                        if !self.retrying {
+                            let returned = self.steps.iter().filter(|step| {
+                                matches!(step.phase, "Décision" | "Code") && !step.report.is_empty()
+                            });
+                            for step in returned {
+                                let provider = step.served_by.unwrap_or(step.agent.provider);
+                                let model = if provider == step.agent.provider
+                                    && !step.agent.model.is_empty()
+                                {
+                                    format!(" · {}", step.agent.model)
+                                } else {
+                                    String::new()
+                                };
+                                self.chat.push(ChatMessage {
+                                    label: format!("{}{model}", provider_name(provider)),
+                                    text: step.report.clone(),
+                                    user: false,
+                                });
+                            }
+                            if let Err(error) = &result {
+                                self.chat.push(ChatMessage {
+                                    label: "Studio IA".into(),
+                                    text: error.clone(),
+                                    user: false,
+                                });
+                            }
+                        }
+                        finished = true;
+                        status = Some(match result {
+                            Ok(()) if self.retrying => {
+                                for step in &mut self.steps {
+                                    if step.phase == "Décision" && step.state == "Terminé" {
+                                        step.state = "À revoir";
+                                    }
+                                }
+                                ("Sous-tâche relancée".into(), false)
+                            }
+                            Ok(()) if self.pending_proposal.is_some() => {
+                                ("Aperçu prêt · en attente de confirmation".into(), false)
+                            }
+                            Ok(()) => ("Tâche terminée".into(), false),
+                            Err(error) => (error, true),
+                        });
+                    }
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(90));
+            if !finished {
+                self.events = Some(channel);
+            }
+        }
+        if finished {
+            self.events = None;
+        }
+        if let Some((text, error)) = status {
+            self.status(text, error);
+        }
+        let quotas = &mut self.quotas;
+        self.quota_updates
+            .retain(|receiver| match receiver.try_recv() {
+                Ok((provider, status)) => {
+                    quotas[provider as usize] = status;
+                    false
+                }
+                Err(mpsc::TryRecvError::Disconnected) => false,
+                Err(mpsc::TryRecvError::Empty) => true,
+            });
+        if !self.quota_updates.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(350));
+        }
+    }
+
+    fn connect(&mut self, provider: Provider) {
+        let Some(path) = &self.connections[provider as usize] else {
+            return;
+        };
+        let mut command = Command::new(path);
+        if self.project.is_dir() {
+            command.current_dir(&self.project);
+        }
+        match provider {
+            Provider::Codex => {
+                command.arg("login");
+            }
+            Provider::Claude => {
+                command.args(["auth", "login"]);
+            }
+            Provider::Gemini => {}
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0000_0010);
+        }
+        match command.spawn() {
+            Ok(_) => self.status("Connexion ouverte dans la CLI", false),
+            Err(error) => self.status(error.to_string(), true),
+        }
+    }
+
+    fn save_connections(&mut self) {
+        let Some(path) = connection_settings() else {
+            return;
+        };
+        let Some(parent) = path.parent() else { return };
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            fs::create_dir_all(parent)?;
+            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            serde_json::to_writer(&mut file, &self.connections)?;
+            file.persist(&path)?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.status(format!("Connexions non enregistrées : {error}"), true);
+        }
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(error) = settings::save(&self.settings) {
+            self.status(format!("Paramètres non enregistrés : {error}"), true);
+        }
+    }
+
+    fn save_catalog(&mut self) {
+        if let Err(error) = studio_builder::save(&self.catalog) {
+            self.status(format!("Catalogue non enregistré : {error}"), true);
+        }
+    }
+
+    fn start_remote_action(&mut self, host: remote::Host, action: RemoteAction) {
+        let (sender, receiver) = mpsc::channel();
+        self.remote_updates.push(receiver);
+        self.remote_status = match action {
+            RemoteAction::Test => "Test SSH en cours…".into(),
+            RemoteAction::Install(ref client) => format!("Installation REA ({client}) en cours…"),
+        };
+        thread::spawn(move || {
+            let result = match action {
+                RemoteAction::Test => host.test(),
+                RemoteAction::Install(client) => host.install_rea(&client),
+            };
+            let _ = sender.send(result);
+        });
+    }
+
+    fn poll_auxiliary(&mut self, ctx: &egui::Context) {
+        let remote_status = &mut self.remote_status;
+        self.remote_updates
+            .retain(|receiver| match receiver.try_recv() {
+                Ok(Ok(result)) => {
+                    *remote_status = result;
+                    false
+                }
+                Ok(Err(error)) => {
+                    *remote_status = format!("Erreur : {error}");
+                    false
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *remote_status = "Action distante interrompue.".into();
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => true,
+            });
+        let download_status = &mut self.download_status;
+        self.download_updates
+            .retain(|receiver| match receiver.try_recv() {
+                Ok(Ok(path)) => {
+                    *download_status = format!("Téléchargement terminé : {}", path.display());
+                    false
+                }
+                Ok(Err(error)) => {
+                    *download_status = format!("Erreur : {error}");
+                    false
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    *download_status = "Téléchargement interrompu.".into();
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => true,
+            });
+        if !self.remote_updates.is_empty() || !self.download_updates.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+    }
+
+    fn check_quota(&mut self, provider: Provider) {
+        let Some(path) = self.connections[provider as usize].clone() else {
+            return;
+        };
+        if provider == Provider::Claude {
+            self.quotas[provider as usize] =
+                "Quota non exposé ici · consulte /usage dans Claude Code".into();
+            return;
+        }
+        self.quotas[provider as usize] = "Lecture du quota…".into();
+        let (sender, receiver) = mpsc::channel();
+        self.quota_updates.push(receiver);
+        thread::spawn(move || {
+            let _ = sender.send((provider, engine::quota(provider, &path)));
+        });
+    }
+
+    fn chrome(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("barre")
+            .frame(
+                egui::Frame::new()
+                    .fill(self.settings.theme.surface())
+                    .inner_margin(egui::Margin::symmetric(12, 8)),
+            )
+            .show(ctx, |ui| {
+                let (bar, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 31.0),
+                    egui::Sense::hover(),
+                );
+                let shoulder = (bar.width() * 0.34).min(310.0);
+                let center = egui::Rect::from_min_max(
+                    bar.min + egui::vec2(shoulder, 0.0),
+                    bar.max - egui::vec2(shoulder, 0.0),
+                );
+                let left =
+                    egui::Rect::from_min_max(bar.min, egui::pos2(center.left(), bar.bottom()));
+                let right =
+                    egui::Rect::from_min_max(egui::pos2(center.right(), bar.top()), bar.max);
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(left)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        if let Some(logo) = &self.logo {
+                            ui.image((logo.id(), egui::vec2(23.0, 23.0)));
+                        }
+                        ui.label(RichText::new("Studio IA").size(15.0).strong());
+                        ui.menu_button("Fichier", |ui| {
+                            if ui.button("Nouveau fichier…").clicked() {
+                                self.new_file();
+                                ui.close();
+                            }
+                            if ui.button("Ouvrir un dossier…").clicked() {
+                                self.open_folder();
+                                ui.close();
+                            }
+                            if ui.button("Enregistrer").clicked() {
+                                self.save();
+                                ui.close();
+                            }
+                            if ui.button("Sessions").clicked() {
+                                self.show_sessions = true;
+                                ui.close();
+                            }
+                        });
+                        ui.menu_button("Affichage", |ui| {
+                            ui.checkbox(&mut self.show_files, "Explorateur");
+                            ui.checkbox(&mut self.show_team, "Chat / Agent");
+                        });
+                        ui.menu_button("Outils", |ui| {
+                            if ui.button("Agents et skills").clicked() {
+                                self.show_settings = true;
+                                self.settings_tab = SettingsTab::AgentsSkills;
+                                ui.close();
+                            }
+                            if ui.button("Connexions").clicked() {
+                                self.show_connections = true;
+                                ui.close();
+                            }
+                            if ui.button("Serveurs SSH").clicked() {
+                                self.show_settings = true;
+                                self.settings_tab = SettingsTab::Remote;
+                                ui.close();
+                            }
+                            if ui.button("Configurer REA").clicked() {
+                                self.show_settings = true;
+                                self.settings_tab = SettingsTab::Rea;
+                                ui.close();
+                            }
+                        });
+                    },
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(center)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        if ui
+                            .add_enabled(self.history_cursor > 0, egui::Button::new("←"))
+                            .on_hover_text("Fichier précédent")
+                            .clicked()
+                        {
+                            self.navigate_files(-1);
+                        }
+                        if ui
+                            .add_enabled(
+                                self.history_cursor + 1 < self.file_history.len(),
+                                egui::Button::new("→"),
+                            )
+                            .on_hover_text("Fichier suivant")
+                            .clicked()
+                        {
+                            self.navigate_files(1);
+                        }
+                        if ui
+                            .add_sized(
+                                [ui.available_width().max(85.0), 26.0],
+                                egui::Button::new(
+                                    "Rechercher un fichier ou une commande    Ctrl+Maj+P",
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.show_palette = true;
+                        }
+                    },
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(right)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    |ui| {
+                        if ui
+                            .button(
+                                RichText::new("Chat")
+                                    .color(self.settings.theme.accent())
+                                    .strong(),
+                            )
+                            .clicked()
+                        {
+                            self.show_team = true;
+                            self.tab = TeamTab::Chat;
+                        }
+                        if ui.button("Paramètres").clicked() {
+                            self.show_settings = true;
+                        }
+                        ui.toggle_value(&mut self.show_team, "▤")
+                            .on_hover_text("Afficher ou masquer le panneau d’équipe");
+                        ui.toggle_value(&mut self.show_files, "◧")
+                            .on_hover_text("Afficher ou masquer l’explorateur");
+                    },
+                );
+            });
+        egui::TopBottomPanel::bottom("etat")
+            .frame(
+                egui::Frame::new()
+                    .fill(self.settings.theme.surface())
+                    .inner_margin(egui::Margin::symmetric(12, 5)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        if self.error {
+                            Color32::LIGHT_RED
+                        } else {
+                            self.settings.theme.accent()
+                        },
+                        &self.status,
+                    );
+                    ui.separator();
+                    ui.label(
+                        RichText::new(self.project.display().to_string())
+                            .color(MUTED)
+                            .small(),
+                    );
+                })
+            });
+    }
+
+    fn explore(&mut self, ctx: &egui::Context) {
+        if !self.show_files {
+            return;
+        }
+        if !self.search.trim().is_empty() {
+            self.filter.clone_from(&self.search);
+        }
+        egui::SidePanel::left("explorateur")
+            .default_width(255.0)
+            .width_range(180.0..=420.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Explorateur");
+                    if ui.small_button("Actualiser").clicked() {
+                        self.tree = FileTree::scan(&self.project);
+                    }
+                });
+                ui.label(
+                    RichText::new(
+                        self.project
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                    )
+                    .color(self.settings.theme.accent())
+                    .strong(),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter).hint_text("Filtrer à la racine"),
+                );
+                ui.separator();
+                let active = self.active.map(|index| self.docs[index].path.as_path());
+                let mut open = None;
+                let filter = self.filter.to_lowercase();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for entry in &mut self.tree {
+                        if filter.is_empty()
+                            || entry
+                                .path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_lowercase()
+                                .contains(&filter)
+                        {
+                            entry.ui(ui, active, &mut open);
+                        }
+                    }
+                });
+                if let Some(path) = open {
+                    self.open_file(path);
+                }
+            });
+    }
+
+    fn team(&mut self, ctx: &egui::Context) {
+        if !self.show_team {
+            return;
+        }
+        egui::SidePanel::right("equipe")
+            .default_width(456.0)
+            .width_range(345.0..=700.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.tab, TeamTab::Chat, "Chat");
+                    ui.selectable_value(&mut self.tab, TeamTab::Board, "Sous-tâches");
+                    ui.selectable_value(&mut self.tab, TeamTab::Journal, "Journal");
+                    if ui.small_button("Spécialistes").clicked() {
+                        self.show_agents = true;
+                    }
+                });
+                ui.separator();
+                egui::TopBottomPanel::bottom("compose")
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 7)))
+                    .show_inside(ui, |ui| self.composer(ui));
+                match self.tab {
+                    TeamTab::Chat => {
+                        egui::ScrollArea::vertical()
+                            .id_salt("conversation")
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                if self.chat.is_empty() {
+                                    ui.add_space(16.0);
+                                    ui.label(
+                                        RichText::new("Nouvelle conversation").size(21.0).strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new("Choisis un modèle et écris un message.")
+                                            .color(MUTED),
+                                    );
+                                }
+                                for message in &self.chat {
+                                    egui::Frame::new()
+                                        .fill(if message.user {
+                                            Color32::from_rgb(27, 48, 62)
+                                        } else {
+                                            self.settings.theme.surface()
+                                        })
+                                        .corner_radius(10)
+                                        .inner_margin(egui::Margin::same(11))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width((ui.available_width() - 3.0).max(0.0));
+                                            ui.label(
+                                                RichText::new(&message.label)
+                                                    .color(if message.user {
+                                                        self.settings.theme.accent()
+                                                    } else {
+                                                        MUTED
+                                                    })
+                                                    .strong(),
+                                            );
+                                            ui.label(&message.text);
+                                        });
+                                    ui.add_space(5.0);
+                                }
+                                if self.events.is_some() && !self.retrying {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label("Réponse en cours…");
+                                    });
+                                }
+                            });
+                    }
+                    TeamTab::Board => self.board(ui),
+                    TeamTab::Journal => {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for line in &self.journal {
+                                ui.label(line);
+                            }
+                            for step in &self.steps {
+                                ui.collapsing(
+                                    format!(
+                                        "{} · {} · {}",
+                                        step.agent.name, step.phase, step.state
+                                    ),
+                                    |ui| {
+                                        ui.label(&step.assignment);
+                                        ui.label(&step.usage);
+                                        if !step.error.is_empty() {
+                                            ui.colored_label(Color32::LIGHT_RED, &step.error);
+                                        }
+                                        ui.label(&step.report);
+                                    },
+                                );
+                            }
+                        });
+                    }
+                }
+            });
+    }
+
+    fn composer(&mut self, ui: &mut egui::Ui) {
+        let input_id = ui.make_persistent_id("chat-input");
+        let focused = ui.memory(|memory| memory.has_focus(input_id));
+        let send_key = focused
+            && ui.input_mut(|input| {
+                input.key_pressed(egui::Key::Enter)
+                    && !input.modifiers.shift
+                    && input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            });
+        egui::Frame::new()
+            .fill(self.settings.theme.surface())
+            .stroke(egui::Stroke::new(1.0_f32, self.settings.theme.border()))
+            .corner_radius(14)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.task)
+                        .id(input_id)
+                        .frame(false)
+                        .hint_text("Écrire un message…")
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .char_limit(16_000),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.menu_button("+", |ui| {
+                        if ui.button("Joindre une session").clicked() {
+                            self.show_sessions = true;
+                            ui.close();
+                        }
+                        ui.checkbox(&mut self.team_mode, "Faire travailler les spécialistes");
+                        if self.team_mode {
+                            ui.checkbox(&mut self.debate, "Débat entre spécialistes");
+                        }
+                        ui.checkbox(&mut self.apply, "Autoriser Codex à modifier");
+                        if self.catalog.skills.iter().any(|skill| skill.active) {
+                            ui.separator();
+                            ui.label("Skills");
+                            for skill in self.catalog.skills.iter().filter(|skill| skill.active) {
+                                let mut selected = self.selected_skills.contains(&skill.name);
+                                if ui.checkbox(&mut selected, &skill.name).changed() {
+                                    if selected {
+                                        self.selected_skills.push(skill.name.clone());
+                                    } else {
+                                        self.selected_skills.retain(|name| name != &skill.name);
+                                    }
+                                }
+                            }
+                        }
+                        ui.separator();
+                        ui.label("Optimisation du routage");
+                        let preset_before =
+                            (self.settings.preset, self.settings.custom_preset.clone());
+                        egui::ComboBox::from_id_salt("composer-preset")
+                            .selected_text(
+                                self.settings
+                                    .custom_preset
+                                    .as_deref()
+                                    .unwrap_or_else(|| self.settings.preset.label()),
+                            )
+                            .show_ui(ui, |ui| {
+                                for preset in Preset::ALL {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.settings.preset,
+                                            preset,
+                                            preset.label(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.settings.custom_preset = None;
+                                    }
+                                }
+                                for preset in &self.catalog.presets {
+                                    ui.selectable_value(
+                                        &mut self.settings.custom_preset,
+                                        Some(preset.name.clone()),
+                                        &preset.name,
+                                    );
+                                }
+                            });
+                        if preset_before
+                            != (self.settings.preset, self.settings.custom_preset.clone())
+                        {
+                            let route = self.selected_route();
+                            self.effort = route.effort;
+                            self.timeout = route.timeout_secs;
+                            self.fallback = route.fallback;
+                            self.save_settings();
+                        }
+                        ui.add(
+                            egui::Slider::new(&mut self.effort, 0..=2)
+                                .text("Intensité")
+                                .show_value(false),
+                        );
+                        ui.label(["Faible", "Moyenne", "Élevée"][self.effort as usize]);
+                        if !self.chat.is_empty()
+                            && ui
+                                .add_enabled(
+                                    self.events.is_none(),
+                                    egui::Button::new("Nouvelle conversation"),
+                                )
+                                .clicked()
+                        {
+                            self.chat.clear();
+                            self.steps.clear();
+                            self.journal.clear();
+                            self.selected_step = None;
+                            self.previous_run = None;
+                            ui.close();
+                        }
+                    });
+                    let previous = self.director;
+                    provider_picker(ui, "coordinator", &mut self.director);
+                    if previous != self.director {
+                        self.model.clear();
+                        self.custom_model = false;
+                    }
+                    let index = self.director as usize;
+                    let refresh = model_picker(
+                        ui,
+                        "director-model",
+                        &mut self.model,
+                        &mut self.custom_model,
+                        &self.catalogues[index],
+                        &self.catalogue_notes[index],
+                    );
+                    if refresh {
+                        self.refresh_catalogue(self.director);
+                    }
+                    let ready = self.events.is_none() && !self.task.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            ready,
+                            egui::Button::new(
+                                RichText::new("Envoyer")
+                                    .color(self.settings.theme.accent())
+                                    .strong(),
+                            ),
+                        )
+                        .on_hover_text("Envoyer · Entrée")
+                        .clicked()
+                        || (ready && send_key)
+                    {
+                        self.launch();
+                        ui.memory_mut(|memory| memory.request_focus(input_id));
+                    }
+                });
+                let attachments = self
+                    .sessions
+                    .iter()
+                    .filter(|session| session.attached)
+                    .count();
+                if self.team_mode || self.apply || attachments > 0 {
+                    let mut flags = Vec::new();
+                    if self.team_mode {
+                        flags.push("Équipe".to_owned());
+                    }
+                    if self.apply {
+                        flags.push("Écriture autorisée".to_owned());
+                    }
+                    if attachments > 0 {
+                        flags.push(format!("{attachments} session(s) jointe(s)"));
+                    }
+                    ui.label(RichText::new(flags.join(" · ")).color(MUTED).small());
+                }
+            });
+    }
+
+    fn board(&mut self, ui: &mut egui::Ui) {
+        if self.steps.is_empty() {
+            ui.label(RichText::new("Les sous-tâches apparaîtront ici.").color(MUTED));
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("liste-etapes")
+            .max_height((ui.available_height() * 0.46).max(85.0))
+            .show(ui, |ui| {
+                for (index, step) in self.steps.iter().enumerate() {
+                    let label =
+                        format!("{}  ·  {}  ·  {}", step.agent.name, step.phase, step.state);
+                    if ui
+                        .selectable_label(self.selected_step == Some(index), label)
+                        .clicked()
+                    {
+                        self.selected_step = Some(index);
+                    }
+                }
+            });
+        let selected = self
+            .selected_step
+            .or_else(|| self.steps.len().checked_sub(1));
+        if let Some(index) = selected {
+            let step = self.steps[index].clone();
+            ui.separator();
+            ui.label(RichText::new(&step.assignment).strong());
+            ui.label(
+                RichText::new(format!(
+                    "{}  {}",
+                    step.served_by.unwrap_or(step.agent.provider).label(),
+                    step.usage
+                ))
+                .color(MUTED)
+                .small(),
+            );
+            if ui
+                .add_enabled(
+                    self.events.is_none() && step.retryable,
+                    egui::Button::new("Relancer cette sous-tâche"),
+                )
+                .clicked()
+            {
+                self.selected_step = Some(index);
+                self.retry(step.clone());
+            }
+            if !step.error.is_empty() {
+                ui.colored_label(Color32::LIGHT_RED, &step.error);
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("rapport")
+                .show(ui, |ui| {
+                    ui.label(&step.report);
+                });
+        }
+    }
+
+    fn editor(&mut self, ctx: &egui::Context) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if self.pending_proposal.is_some() {
+                self.diff_preview(ui);
+                return;
+            }
+            if self.docs.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.29).max(64.0));
+                    if let Some(logo) = &self.logo {
+                        ui.image((logo.id(), egui::vec2(88.0, 88.0)));
+                    }
+                    ui.label(RichText::new("Studio IA").size(33.0).strong());
+                    ui.label(RichText::new("Build with Agent").size(20.0).strong());
+                    ui.label(
+                        RichText::new("Ouvre un projet, puis demande à ton agent de l’explorer.")
+                            .color(MUTED),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Ouvrir un dossier").clicked() {
+                            self.open_folder();
+                        }
+                        if ui.button("Nouveau fichier").clicked() {
+                            self.new_file();
+                        }
+                        if ui.button("Chat / Agent").clicked() {
+                            self.show_team = true;
+                            self.tab = TeamTab::Chat;
+                        }
+                        if ui.button("Se connecter à un serveur").clicked() {
+                            self.show_settings = true;
+                            self.settings_tab = SettingsTab::Remote;
+                        }
+                        if ui.button("Installer REA").clicked() {
+                            self.show_settings = true;
+                            self.settings_tab = SettingsTab::Rea;
+                        }
+                        if ui.button("Créer un agent / skill").clicked() {
+                            self.show_settings = true;
+                            self.settings_tab = SettingsTab::AgentsSkills;
+                        }
+                    });
+                });
+                return;
+            }
+            let mut close = None;
+            let mut selected_file = None;
+            egui::ScrollArea::horizontal()
+                .id_salt("fichiers-ouverts")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (index, doc) in self.docs.iter().enumerate() {
+                            let mut label = doc
+                                .path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            if doc.dirty() {
+                                label.push_str(" •");
+                            }
+                            if ui
+                                .selectable_label(self.active == Some(index), label)
+                                .clicked()
+                            {
+                                selected_file = Some(doc.path.clone());
+                            }
+                            if self.active == Some(index)
+                                && ui.small_button("×").on_hover_text("Fermer").clicked()
+                            {
+                                close = Some(index);
+                            }
+                        }
+                    })
+                });
+            if let Some(path) = selected_file {
+                self.open_file(path);
+            }
+            if let Some(index) = close {
+                if self.docs[index].dirty() {
+                    self.status("Enregistre le fichier avant de fermer son onglet.", true);
+                } else {
+                    self.docs.remove(index);
+                    self.active = self.docs.len().checked_sub(1).map(|last| last.min(index));
+                }
+            }
+            ui.separator();
+            if let Some(index) = self.active {
+                let doc = &mut self.docs[index];
+                ui.label(
+                    RichText::new(
+                        doc.path
+                            .strip_prefix(&self.project)
+                            .unwrap_or(&doc.path)
+                            .display()
+                            .to_string(),
+                    )
+                    .color(MUTED)
+                    .small(),
+                );
+                egui::ScrollArea::both().id_salt(&doc.path).show(ui, |ui| {
+                    ui.add_sized(
+                        [ui.available_width(), ui.available_height()],
+                        egui::TextEdit::multiline(&mut doc.text)
+                            .code_editor()
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            }
+        });
+    }
+
+    fn diff_preview(&mut self, ui: &mut egui::Ui) {
+        let Some(proposal) = self.pending_proposal.as_ref() else {
+            return;
+        };
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.heading("Aperçu des modifications");
+            ui.label(
+                RichText::new(format!("{} fichier(s)", proposal.changes.len()))
+                    .color(self.settings.theme.accent()),
+            );
+        });
+        ui.label(
+            RichText::new("Les fichiers d’origine n’ont pas été modifiés. Vérifie le diff, puis applique-le explicitement ou rejette-le.")
+                .color(MUTED),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("✓ Appliquer toutes les modifications").clicked() {
+                action = Some(true);
+            }
+            if ui.button("Rejeter").clicked() {
+                action = Some(false);
+            }
+        });
+        ui.separator();
+        let mut selected = self.selected_diff;
+        let mut select_file = None;
+        let mut diff = String::new();
+        ui.columns(2, |columns| {
+            egui::ScrollArea::vertical()
+                .id_salt("diff-file-list")
+                .show(&mut columns[0], |ui| {
+                    for (index, change) in proposal.changes.iter().enumerate() {
+                        let label = format!("{}  {}", change.operation(), change.path.display());
+                        if ui.selectable_label(selected == index, label).clicked() {
+                            select_file = Some(index);
+                            selected = index;
+                        }
+                    }
+                });
+            if let Some(change) = proposal.changes.get(selected) {
+                diff = change.diff();
+                egui::ScrollArea::both()
+                    .id_salt("diff-content")
+                    .show(&mut columns[1], |ui| {
+                        ui.label(
+                            RichText::new(change.path.display().to_string())
+                                .strong()
+                                .color(self.settings.theme.accent()),
+                        );
+                        for line in diff.lines() {
+                            let color = if line.starts_with('+') && !line.starts_with("+++") {
+                                Color32::from_rgb(130, 220, 160)
+                            } else if line.starts_with('-') && !line.starts_with("---") {
+                                Color32::from_rgb(245, 120, 130)
+                            } else {
+                                MUTED
+                            };
+                            ui.colored_label(color, RichText::new(line).monospace());
+                        }
+                    });
+            }
+        });
+        if let Some(index) = select_file {
+            self.selected_diff = index;
+        }
+        if let Some(apply) = action {
+            if apply {
+                self.apply_proposal();
+            } else {
+                self.reject_proposal();
+            }
+        }
+    }
+
+    fn connection_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_connections;
+        egui::Window::new("Connexions et quotas")
+            .open(&mut open)
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.label("Choisis les exécutables et connecte chaque compte dans sa CLI.");
+                for provider in Provider::ALL {
+                    let index = provider as usize;
+                    ui.separator();
+                    ui.label(RichText::new(provider.label()).strong());
+                    if let Some(path) = &self.connections[index] {
+                        ui.label(
+                            RichText::new(path.display().to_string())
+                                .small()
+                                .color(MUTED),
+                        );
+                    } else {
+                        ui.label("CLI non configurée");
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Choisir la CLI").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Exécutable", &["exe"])
+                                .pick_file()
+                            {
+                                self.connections[index] = Some(path);
+                                self.catalogue_requested[index] = false;
+                                self.quotas[index] = "Quota non vérifié".into();
+                                self.save_connections();
+                            }
+                        }
+                        if ui.button("Détecter").clicked() {
+                            self.connections[index] = provider.detect();
+                            self.catalogue_requested[index] = false;
+                            self.quotas[index] = "Quota non vérifié".into();
+                            self.save_connections();
+                        }
+                        let linked = self.connections[index].is_some();
+                        if ui
+                            .add_enabled(linked, egui::Button::new("Se connecter"))
+                            .clicked()
+                        {
+                            self.connect(provider);
+                        }
+                        if ui
+                            .add_enabled(linked, egui::Button::new("Vérifier le quota"))
+                            .clicked()
+                        {
+                            self.check_quota(provider);
+                        }
+                        if ui
+                            .add_enabled(linked, egui::Button::new("Retirer du Studio"))
+                            .clicked()
+                        {
+                            self.connections[index] = None;
+                            self.catalogue_requested[index] = false;
+                            self.quotas[index] = "Quota non vérifié".into();
+                            self.save_connections();
+                        }
+                    });
+                    ui.colored_label(self.settings.theme.accent(), &self.quotas[index]);
+                }
+                ui.separator();
+                ui.checkbox(
+                    &mut self.fallback,
+                    "Autoriser un fournisseur de secours déjà configuré",
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.timeout, 20..=300)
+                        .text("Délai par appel, en secondes"),
+                );
+                ui.collapsing("Intégrations Codex", |ui| {
+                    ui.checkbox(&mut self.integrations.context7, "Context7 · documentation");
+                    ui.checkbox(&mut self.integrations.playwright, "Playwright · tests web");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.integrations.github_token)
+                            .password(true)
+                            .hint_text("Jeton GitHub · lecture seule · en mémoire"),
+                    );
+                    if ui.button("Effacer le jeton").clicked() {
+                        self.integrations.github_token.clear();
+                    }
+                });
+            });
+        self.show_connections = open;
+    }
+
+    fn agents_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_agents;
+        egui::Window::new("Spécialistes")
+            .open(&mut open)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                let mut remove = None;
+                for (index, agent) in self.agents.iter_mut().enumerate() {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut agent.name)
+                                    .hint_text("Nom")
+                                    .desired_width(125.0)
+                                    .char_limit(28),
+                            );
+                            let previous = agent.provider;
+                            provider_picker(ui, ("specialiste", index), &mut agent.provider);
+                            if previous != agent.provider {
+                                agent.model.clear();
+                            }
+                            if ui.small_button("Retirer").clicked() {
+                                remove = Some(index);
+                            }
+                        });
+                        let provider = agent.provider as usize;
+                        let id = ui.make_persistent_id(("specialiste-modele", index));
+                        let mut custom =
+                            ui.data_mut(|data| data.get_temp::<bool>(id).unwrap_or_default());
+                        if model_picker(
+                            ui,
+                            id,
+                            &mut agent.model,
+                            &mut custom,
+                            &self.catalogues[provider],
+                            &self.catalogue_notes[provider],
+                        ) {
+                            self.catalogue_requested[provider] = false;
+                        }
+                        ui.data_mut(|data| data.insert_temp(id, custom));
+                        ui.add(
+                            egui::TextEdit::multiline(&mut agent.role)
+                                .hint_text("Rôle")
+                                .desired_rows(2)
+                                .char_limit(300),
+                        );
+                    });
+                }
+                if let Some(index) = remove {
+                    self.agents.remove(index);
+                }
+                if ui
+                    .add_enabled(
+                        self.agents.len() < 5,
+                        egui::Button::new("Ajouter un spécialiste"),
+                    )
+                    .clicked()
+                {
+                    self.agents.push(Agent {
+                        name: String::new(),
+                        provider: self.director,
+                        model: String::new(),
+                        role: String::new(),
+                        instructions: String::new(),
+                        effort: None,
+                        allow_tools: false,
+                    });
+                }
+            });
+        self.show_agents = open;
+    }
+
+    fn sessions_window(&mut self, ctx: &egui::Context) {
+        if !self.discovered {
+            self.find_sessions();
+        }
+        let mut open = self.show_sessions;
+        egui::Window::new("Sessions")
+            .open(&mut open)
+            .default_width(680.0)
+            .show(ctx, |ui| {
+                let mut import = false;
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.discovery.is_none(),
+                            egui::Button::new("Rechercher les sessions locales"),
+                        )
+                        .clicked()
+                    {
+                        self.find_sessions();
+                    }
+                    import = ui.button("Importer un fichier").clicked();
+                });
+                if self.discovery.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Recherche locale…");
+                    });
+                } else if self.sessions.is_empty() {
+                    ui.label("Aucune conversation locale compatible trouvée.");
+                }
+                if import
+                    && let Some(paths) = rfd::FileDialog::new()
+                        .add_filter("Sessions", &["jsonl", "json", "md", "txt", "db", "sqlite"])
+                        .pick_files()
+                {
+                    for path in paths {
+                        match sessions::open(&path) {
+                            Ok(sessions) => self.sessions.extend(
+                                sessions
+                                    .into_iter()
+                                    .take(60usize.saturating_sub(self.sessions.len())),
+                            ),
+                            Err(error) => self.status(error, true),
+                        }
+                    }
+                }
+                ui.label("Coche jusqu’à trois conversations à joindre à la prochaine tâche.");
+                let mut attached = self
+                    .sessions
+                    .iter()
+                    .filter(|session| session.attached)
+                    .count();
+                egui::ScrollArea::vertical()
+                    .id_salt("session-list")
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        for (index, session) in self.sessions.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                let before = session.attached;
+                                ui.add_enabled(
+                                    before || attached < 3,
+                                    egui::Checkbox::without_text(&mut session.attached),
+                                );
+                                if before != session.attached {
+                                    if before {
+                                        attached -= 1;
+                                    } else {
+                                        attached += 1;
+                                    }
+                                }
+                                if ui
+                                    .selectable_label(self.session_preview == index, &session.title)
+                                    .clicked()
+                                {
+                                    self.session_preview = index;
+                                }
+                            });
+                        }
+                    });
+                if let Some(session) = self.sessions.get(self.session_preview) {
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .id_salt("texte-session")
+                        .max_height(350.0)
+                        .show(ui, |ui| {
+                            ui.label(sessions::tail(&session.transcript, 25000));
+                        });
+                }
+            });
+        self.show_sessions = open;
+    }
+
+    fn builder_panel(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        let mut add_to_team = Vec::new();
+        let mut duplicate_agent = None;
+        let mut remove_agent = None;
+        let mut duplicate_skill = None;
+        let mut remove_skill = None;
+        let mut remove_preset = None;
+        let mut remove_workflow = None;
+        let mut remove_command = None;
+        let workflow_agents = self
+            .catalog
+            .agents
+            .iter()
+            .map(|agent| agent.name.clone())
+            .collect::<Vec<_>>();
+        ui.heading("Agents, Skills & Workflows");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Créer un agent").clicked() {
+                self.catalog
+                    .agents
+                    .push(studio_builder::AgentProfile::default());
+                changed = true;
+            }
+            if ui.button("Créer une skill").clicked() {
+                self.catalog
+                    .skills
+                    .push(studio_builder::SkillProfile::default());
+                changed = true;
+            }
+            if ui.button("Importer un catalogue JSON…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Catalogue Studio IA", &["json"])
+                    .pick_file()
+            {
+                let result = fs::read(&path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| {
+                        serde_json::from_slice::<studio_builder::Catalog>(&bytes)
+                            .map_err(|error| error.to_string())
+                    });
+                match result {
+                    Ok(imported) => {
+                        studio_builder::merge(&mut self.catalog, imported);
+                        changed = true;
+                        self.status("Catalogue importé et fusionné par nom.", false);
+                    }
+                    Err(error) => {
+                        self.status(format!("Import du catalogue échoué : {error}"), true)
+                    }
+                }
+            }
+            if ui.button("Exporter le catalogue JSON…").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("studio-ia-catalog.json")
+                    .save_file()
+            {
+                match serde_json::to_vec_pretty(&self.catalog)
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| fs::write(path, bytes).map_err(|error| error.to_string()))
+                {
+                    Ok(()) => self.status("Catalogue exporté.", false),
+                    Err(error) => {
+                        self.status(format!("Export du catalogue échoué : {error}"), true)
+                    }
+                }
+            }
+        });
+        ui.collapsing("Instructions du projet", |ui| {
+            changed |= ui
+                .add(
+                    egui::TextEdit::multiline(&mut self.catalog.project_instructions)
+                        .hint_text("Conventions, objectifs ou contexte partagé...")
+                        .desired_rows(3),
+                )
+                .changed();
+        });
+        let skill_options = self
+            .catalog
+            .skills
+            .iter()
+            .map(|skill| skill.name.clone())
+            .collect::<Vec<_>>();
+        let skills_for_team = self.catalog.skills.clone();
+        ui.collapsing(format!("Agents ({})", self.catalog.agents.len()), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("builder-agents")
+                .max_height(275.0)
+                .show(ui, |ui| {
+                    for (index, profile) in self.catalog.agents.iter_mut().enumerate() {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                changed |= ui.checkbox(&mut profile.active, "Actif").changed();
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut profile.name)
+                                            .hint_text("Nom de l’agent"),
+                                    )
+                                    .changed();
+                                provider_picker(
+                                    ui,
+                                    ("builder-provider", index),
+                                    &mut profile.provider,
+                                );
+                                if ui.small_button("Ajouter à l’équipe").clicked() && profile.active
+                                {
+                                    add_to_team.push(profile.clone());
+                                }
+                                if ui.small_button("Dupliquer").clicked() {
+                                    duplicate_agent = Some(profile.clone());
+                                }
+                                if ui.small_button("Supprimer").clicked() {
+                                    remove_agent = Some(index);
+                                }
+                            });
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut profile.role)
+                                        .hint_text("Rôle / spécialité"),
+                                )
+                                .changed();
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut profile.instructions)
+                                        .hint_text("Instructions système propres à cet agent")
+                                        .desired_rows(2),
+                                )
+                                .changed();
+                            ui.horizontal(|ui| {
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut profile.model)
+                                            .hint_text("Modèle préféré"),
+                                    )
+                                    .changed();
+                                changed |= ui
+                                    .add(
+                                        egui::Slider::new(&mut profile.effort, 0..=2)
+                                            .text("Effort"),
+                                    )
+                                    .changed();
+                                changed |=
+                                    ui.checkbox(&mut profile.allow_tools, "Outils").changed();
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Skills");
+                                for name in &skill_options {
+                                    let mut selected = profile.skills.contains(name);
+                                    if ui.checkbox(&mut selected, name).changed() {
+                                        if selected {
+                                            profile.skills.push(name.clone());
+                                        } else {
+                                            profile.skills.retain(|skill| skill != name);
+                                        }
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
+        });
+        if let Some(profile) = duplicate_agent {
+            let mut profile = profile;
+            profile.name.push_str(" (copie)");
+            self.catalog.agents.push(profile);
+            changed = true;
+        }
+        if let Some(index) = remove_agent {
+            self.catalog.agents.remove(index);
+            changed = true;
+        }
+        for profile in add_to_team {
+            let skill_instructions = profile
+                .skills
+                .iter()
+                .filter_map(|name| {
+                    skills_for_team
+                        .iter()
+                        .find(|skill| skill.active && skill.name == *name)
+                })
+                .map(|skill| {
+                    format!(
+                        "### {}\n{}\n{}",
+                        skill.name, skill.description, skill.instructions
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let instructions = [profile.instructions, skill_instructions]
+                .into_iter()
+                .filter(|text| !text.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            self.agents.push(Agent {
+                name: profile.name,
+                provider: profile.provider,
+                model: profile.model,
+                role: profile.role,
+                instructions,
+                effort: Some(profile.effort.min(2)),
+                allow_tools: profile.allow_tools,
+            });
+        }
+        ui.collapsing(format!("Skills ({})", self.catalog.skills.len()), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("builder-skills")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    for (index, skill) in self.catalog.skills.iter_mut().enumerate() {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                changed |= ui.checkbox(&mut skill.active, "Active").changed();
+                                changed |= ui
+                                    .add(
+                                        egui::TextEdit::singleline(&mut skill.name)
+                                            .hint_text("Nom"),
+                                    )
+                                    .changed();
+                                if ui.small_button("Dupliquer").clicked() {
+                                    duplicate_skill = Some(skill.clone());
+                                }
+                                if ui.small_button("Supprimer").clicked() {
+                                    remove_skill = Some(index);
+                                }
+                            });
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut skill.description)
+                                        .hint_text("Résumé"),
+                                )
+                                .changed();
+                            changed |= ui
+                                .add(
+                                    egui::TextEdit::multiline(&mut skill.instructions)
+                                        .hint_text("Consignes et méthode réutilisables")
+                                        .desired_rows(2),
+                                )
+                                .changed();
+                        });
+                    }
+                });
+        });
+        if let Some(mut skill) = duplicate_skill {
+            skill.name.push_str(" (copie)");
+            self.catalog.skills.push(skill);
+            changed = true;
+        }
+        if let Some(index) = remove_skill {
+            self.catalog.skills.remove(index);
+            changed = true;
+        }
+        ui.collapsing("Presets et workflows personnalisés", |ui| {
+            if ui.button("Ajouter un preset").clicked() {
+                self.catalog.presets.push(studio_builder::CustomPreset {
+                    name: "Mon preset".into(),
+                    effort: 1,
+                    timeout_secs: 120,
+                    fallback: false,
+                });
+                changed = true;
+            }
+            for (index, preset) in self.catalog.presets.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(&mut preset.name).hint_text("Nom"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::Slider::new(&mut preset.effort, 0..=2).text("Effort"))
+                        .changed();
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut preset.timeout_secs).range(20..=300))
+                        .changed();
+                    changed |= ui.checkbox(&mut preset.fallback, "Secours").changed();
+                    if ui.small_button("Supprimer").clicked() {
+                        remove_preset = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = remove_preset {
+                self.catalog.presets.remove(index);
+                changed = true;
+            }
+            if ui.button("Ajouter un workflow").clicked() {
+                self.catalog.workflows.push(studio_builder::Workflow {
+                    name: "Nouveau workflow".into(),
+                    description: String::new(),
+                    agent_names: Vec::new(),
+                });
+                changed = true;
+            }
+            for (index, workflow) in self.catalog.workflows.iter_mut().enumerate() {
+                let title = workflow.name.clone();
+                ui.collapsing(title, |ui| {
+                    if ui.small_button("Supprimer le workflow").clicked() {
+                        remove_workflow = Some(index);
+                    }
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(&mut workflow.name))
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::multiline(&mut workflow.description)
+                                .hint_text("Description du pipeline"),
+                        )
+                        .changed();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Agents");
+                        for name in &workflow_agents {
+                            let mut selected = workflow.agent_names.contains(name);
+                            if ui.checkbox(&mut selected, name).changed() {
+                                if selected {
+                                    workflow.agent_names.push(name.clone());
+                                } else {
+                                    workflow.agent_names.retain(|agent| agent != name);
+                                }
+                                changed = true;
+                            }
+                        }
+                    });
+                });
+            }
+            if let Some(index) = remove_workflow {
+                self.catalog.workflows.remove(index);
+                changed = true;
+            }
+            if ui.button("Ajouter une commande personnalisée").clicked() {
+                self.catalog.commands.push(studio_builder::CustomCommand {
+                    name: "Nouvelle commande".into(),
+                    prompt: String::new(),
+                });
+                changed = true;
+            }
+            for (index, command) in self.catalog.commands.iter_mut().enumerate() {
+                let title = command.name.clone();
+                ui.collapsing(title, |ui| {
+                    if ui.small_button("Supprimer la commande").clicked() {
+                        remove_command = Some(index);
+                    }
+                    changed |= ui
+                        .add(egui::TextEdit::singleline(&mut command.name))
+                        .changed();
+                    changed |= ui
+                        .add(egui::TextEdit::multiline(&mut command.prompt))
+                        .changed();
+                });
+            }
+            if let Some(index) = remove_command {
+                self.catalog.commands.remove(index);
+                changed = true;
+            }
+        });
+        if changed {
+            self.save_catalog();
+            if self.settings.custom_preset.as_ref().is_some_and(|name| {
+                !self
+                    .catalog
+                    .presets
+                    .iter()
+                    .any(|preset| &preset.name == name)
+            }) {
+                self.settings.custom_preset = None;
+                let route = self.selected_route();
+                self.effort = route.effort;
+                self.timeout = route.timeout_secs;
+                self.fallback = route.fallback;
+                self.save_settings();
+            } else if let Some(route) = self
+                .settings
+                .custom_preset
+                .as_ref()
+                .and_then(|name| {
+                    self.catalog
+                        .presets
+                        .iter()
+                        .find(|preset| &preset.name == name)
+                })
+                .map(|preset| optimizer::Route {
+                    effort: preset.effort.min(2),
+                    timeout_secs: preset.timeout_secs.clamp(20, 300),
+                    fallback: preset.fallback,
+                })
+            {
+                self.effort = route.effort;
+                self.timeout = route.timeout_secs;
+                self.fallback = route.fallback;
+                self.save_settings();
+            }
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_settings;
+        egui::Window::new("Paramètres Studio IA")
+            .open(&mut open)
+            .default_width(650.0)
+            .default_height(590.0)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (tab, label) in [
+                        (SettingsTab::Themes, "Thèmes"),
+                        (SettingsTab::Optimizer, "Optimisation"),
+                        (SettingsTab::AgentsSkills, "Agents & Skills"),
+                        (SettingsTab::Remote, "Serveurs distants"),
+                        (SettingsTab::Rea, "Intégration Rea"),
+                        (SettingsTab::Downloads, "Téléchargements"),
+                    ] {
+                        ui.selectable_value(&mut self.settings_tab, tab, label);
+                    }
+                });
+                ui.separator();
+                match self.settings_tab {
+                    SettingsTab::Themes => {
+                        ui.heading("Apparence");
+                        ui.label("Choisis un thème natif, appliqué immédiatement.");
+                        let before = self.settings.theme;
+                        egui::ComboBox::from_id_salt("theme-picker")
+                            .selected_text(self.settings.theme.label())
+                            .show_ui(ui, |ui| {
+                                for theme in theme::Theme::ALL {
+                                    ui.selectable_value(
+                                        &mut self.settings.theme,
+                                        theme,
+                                        theme.label(),
+                                    );
+                                }
+                            });
+                        if before != self.settings.theme {
+                            self.settings.theme.apply(ctx);
+                            self.save_settings();
+                        }
+                    }
+                    SettingsTab::Optimizer => {
+                        ui.heading("Optimisation et routage");
+                        ui.label("Le preset règle l’effort, le délai et le secours. Le fournisseur et le modèle restent sélectionnables dans le chat.");
+                        let before = (
+                            self.settings.preset,
+                            self.settings.custom_preset.clone(),
+                        );
+                        egui::ComboBox::from_id_salt("settings-preset")
+                            .selected_text(
+                                self.settings
+                                    .custom_preset
+                                    .as_deref()
+                                    .unwrap_or_else(|| self.settings.preset.label()),
+                            )
+                            .show_ui(ui, |ui| {
+                                for preset in Preset::ALL {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.settings.preset,
+                                            preset,
+                                            preset.label(),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.settings.custom_preset = None;
+                                    }
+                                }
+                                for preset in &self.catalog.presets {
+                                    ui.selectable_value(
+                                        &mut self.settings.custom_preset,
+                                        Some(preset.name.clone()),
+                                        &preset.name,
+                                    );
+                                }
+                            });
+                        if before
+                            != (
+                                self.settings.preset,
+                                self.settings.custom_preset.clone(),
+                            )
+                        {
+                            let route = self.selected_route();
+                            self.effort = route.effort;
+                            self.timeout = route.timeout_secs;
+                            self.fallback = route.fallback;
+                            self.save_settings();
+                        }
+                        let route = self.selected_route();
+                        ui.label(format!(
+                            "Effort : {} · délai : {} s · secours : {}",
+                            ["faible", "moyen", "élevé"][route.effort as usize],
+                            route.timeout_secs,
+                            if route.fallback { "activé" } else { "désactivé" }
+                        ));
+                        ui.label("Le routage s’appuie sur les CLIs configurées; il ne télécharge aucun modèle automatiquement.");
+                    }
+                    SettingsTab::AgentsSkills => self.builder_panel(ui),
+                    SettingsTab::Remote => {
+                        ui.heading("Hôtes distants · SSH");
+                        ui.label("Les secrets ne sont pas stockés ici : configure une clé dans l’agent SSH ou choisis un chemin de clé privé.");
+                        let mut changed = false;
+                        ui.horizontal(|ui| {
+                            if ui.button("Ajouter un hôte").clicked() {
+                                self.settings.hosts.push(remote::Host {
+                                    name: "Nouveau serveur".into(),
+                                    port: 22,
+                                    ..remote::Host::default()
+                                });
+                                self.settings.selected_host = self.settings.hosts.len() - 1;
+                                changed = true;
+                            }
+                            if !self.settings.hosts.is_empty() {
+                                egui::ComboBox::from_id_salt("remote-host-picker")
+                                    .selected_text(
+                                        self.settings
+                                            .hosts
+                                            .get(self.settings.selected_host)
+                                            .map(|host| host.name.as_str())
+                                            .unwrap_or("Hôte"),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for (index, host) in
+                                            self.settings.hosts.iter().enumerate()
+                                        {
+                                            ui.selectable_value(
+                                                &mut self.settings.selected_host,
+                                                index,
+                                                &host.name,
+                                            );
+                                        }
+                                    });
+                            }
+                        });
+                        if self.settings.selected_host >= self.settings.hosts.len() {
+                            self.settings.selected_host =
+                                self.settings.hosts.len().saturating_sub(1);
+                        }
+                        let host_index = self.settings.selected_host;
+                        let mut remove_host = false;
+                        let mut remote_action: Option<(remote::Host, RemoteAction)> = None;
+                        if let Some(host) = self.settings.hosts.get_mut(host_index) {
+                            ui.horizontal(|ui| {
+                                ui.label("Nom");
+                                changed |= ui
+                                    .add(egui::TextEdit::singleline(&mut host.name).desired_width(140.0))
+                                    .changed();
+                                ui.label("Utilisateur");
+                                changed |= ui
+                                    .add(egui::TextEdit::singleline(&mut host.username).desired_width(120.0))
+                                    .changed();
+                                ui.label("Port");
+                                let mut port = host.port as u32;
+                                if ui
+                                    .add(egui::DragValue::new(&mut port).range(1..=65535))
+                                    .changed()
+                                {
+                                    host.port = port as u16;
+                                    changed = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Adresse / hôte");
+                                changed |= ui
+                                    .add(egui::TextEdit::singleline(&mut host.address).desired_width(260.0))
+                                    .changed();
+                                ui.label("Dossier distant");
+                                changed |= ui
+                                    .add(egui::TextEdit::singleline(&mut host.remote_path).desired_width(170.0))
+                                    .changed();
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    host.identity_file
+                                        .as_ref()
+                                        .map(|path| path.display().to_string())
+                                        .unwrap_or_else(|| "Clé via ssh-agent".into()),
+                                );
+                                if ui.button("Choisir une clé…").clicked()
+                                    && let Some(path) = rfd::FileDialog::new().pick_file()
+                                {
+                                    host.identity_file = Some(path);
+                                    changed = true;
+                                }
+                                if host.identity_file.is_some()
+                                    && ui.small_button("Effacer").clicked()
+                                {
+                                    host.identity_file = None;
+                                    changed = true;
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Tester la connexion").clicked() {
+                                    remote_action =
+                                        Some((host.clone(), RemoteAction::Test));
+                                }
+                                if ui.button("Connexion SSH").clicked() {
+                                    match host.connect() {
+                                        Ok(()) => self.remote_status =
+                                            "Session SSH ouverte dans une console.".into(),
+                                        Err(error) => self.remote_status =
+                                            format!("Erreur : {error}"),
+                                    }
+                                }
+                                if ui.button("Supprimer l’hôte").clicked() {
+                                    remove_host = true;
+                                }
+                            });
+                            ui.separator();
+                            ui.label("Installer un serveur : Studio IA n’embarque pas de daemon serveur. Cette action prépare la configuration REA sur l’hôte, sans privilèges root.");
+                            ui.checkbox(
+                                &mut self.confirm_remote_install,
+                                "J’autorise l’exécution de npx rea-agents setup sur cet hôte",
+                            );
+                            let busy = !self.remote_updates.is_empty();
+                            if ui
+                                .add_enabled(
+                                    self.confirm_remote_install && !busy,
+                                    egui::Button::new("Préparer l’environnement REA sur le serveur"),
+                                )
+                                .clicked()
+                            {
+                                self.confirm_remote_install = false;
+                                remote_action = Some((
+                                    host.clone(),
+                                    RemoteAction::Install(self.settings.rea_client.clone()),
+                                ));
+                            }
+                        }
+                        if remove_host {
+                            self.settings.hosts.remove(host_index);
+                            self.settings.selected_host =
+                                host_index.min(self.settings.hosts.len().saturating_sub(1));
+                            changed = true;
+                        }
+                        if let Some((host, action)) = remote_action {
+                            self.start_remote_action(host, action);
+                        }
+                        if changed {
+                            self.save_settings();
+                        }
+                        if !self.remote_status.is_empty() {
+                            ui.label(&self.remote_status);
+                        }
+                        if !self.remote_updates.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Commande distante en cours…");
+                            });
+                        }
+                    }
+                    SettingsTab::Rea => {
+                        ui.heading("Intégration Rea");
+                        ui.hyperlink_to("Documentation officielle", "https://rea.tools/get-started/");
+                        ui.label("Rea configure les outils d’inspection dans le client choisi. Aucun paquet n’est préinstallé avec Studio IA.");
+                        ui.horizontal(|ui| {
+                            ui.label("Client");
+                            let previous = self.settings.rea_client.clone();
+                            egui::ComboBox::from_id_salt("rea-client-picker")
+                                .selected_text(&self.settings.rea_client)
+                                .show_ui(ui, |ui| {
+                                    for client in [
+                                        "codex", "claude_code", "gemini_cli", "antigravity",
+                                        "cursor", "vscode", "copilot_cli", "opencode",
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.settings.rea_client,
+                                            client.into(),
+                                            client,
+                                        );
+                                    }
+                                });
+                            if previous != self.settings.rea_client {
+                                self.save_settings();
+                            }
+                        });
+                        if ui.button("Vérifier Node.js").clicked() {
+                            self.remote_status = match rea::check() {
+                                Ok(status) => status,
+                                Err(error) => format!("Erreur : {error}"),
+                            };
+                        }
+                        if ui
+                            .button("Configurer Rea dans le projet ouvert")
+                            .clicked()
+                        {
+                            match rea::setup(&self.project, &self.settings.rea_client) {
+                                Ok(()) => {
+                                    self.remote_status =
+                                        "Assistant de configuration REA ouvert.".into();
+                                }
+                                Err(error) => self.remote_status = format!("Erreur : {error}"),
+                            }
+                        }
+                        ui.label(&self.remote_status);
+                    }
+                    SettingsTab::Downloads => {
+                        ui.heading("Téléchargements à la demande");
+                        ui.label("Aucun modèle lourd n’est livré avec l’application. Les fichiers téléchargés ne sont jamais exécutés automatiquement.");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.download_url)
+                                .hint_text("URL HTTPS du modèle, outil ou paquet")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.download_filename)
+                                    .hint_text("Nom de fichier (ex. outil.exe)")
+                                    .desired_width(300.0),
+                            );
+                            let busy = !self.download_updates.is_empty();
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    egui::Button::new("Télécharger"),
+                                )
+                                .clicked()
+                            {
+                                let url = self.download_url.trim().to_owned();
+                                let filename = self.download_filename.trim().to_owned();
+                                let (sender, receiver) = mpsc::channel();
+                                self.download_updates.push(receiver);
+                                self.download_status = "Téléchargement en cours…".into();
+                                thread::spawn(move || {
+                                    let _ = sender.send(installer::download(&url, &filename));
+                                });
+                            }
+                        });
+                        if !self.download_status.is_empty() {
+                            ui.label(&self.download_status);
+                        }
+                        if !self.download_updates.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Téléchargement en cours…");
+                            });
+                        }
+                    }
+                }
+                ui.separator();
+                if ui.button("Enregistrer les paramètres").clicked() {
+                    self.save_settings();
+                }
+            });
+        self.show_settings = open;
+    }
+
+    fn palette_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_palette;
+        let mut close_palette = false;
+        egui::Window::new("Palette de commandes")
+            .open(&mut open)
+            .default_width(430.0)
+            .show(ctx, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .hint_text("Rechercher un fichier ouvert ou une commande"),
+                );
+                let query = self.search.to_lowercase();
+                let mut commands: Vec<(String, String)> = [
+                    ("Ouvrir un dossier", "folder"),
+                    ("Nouveau fichier", "new-file"),
+                    ("Nouvelle conversation", "new-chat"),
+                    ("Afficher / masquer l’explorateur", "files"),
+                    ("Afficher / masquer Chat Agent", "chat"),
+                    ("Paramètres", "settings"),
+                    ("Agents & Skills", "builder"),
+                    ("Connexion SSH", "remote"),
+                    ("Configurer REA", "rea"),
+                ]
+                .into_iter()
+                .map(|(label, action)| (label.into(), action.into()))
+                .collect();
+                commands.extend(
+                    self.catalog
+                        .commands
+                        .iter()
+                        .map(|command| (command.name.clone(), format!("custom:{}", command.name))),
+                );
+                commands.extend(self.catalog.workflows.iter().map(|workflow| {
+                    (workflow.name.clone(), format!("workflow:{}", workflow.name))
+                }));
+                commands.extend(self.docs.iter().enumerate().map(|(index, doc)| {
+                    let path = doc.path.strip_prefix(&self.project).unwrap_or(&doc.path);
+                    (path.display().to_string(), format!("file:{index}"))
+                }));
+                let mut selected = None;
+                egui::ScrollArea::vertical()
+                    .max_height(380.0)
+                    .show(ui, |ui| {
+                        for (label, action) in commands.into_iter().filter(|(label, _)| {
+                            query.is_empty() || label.to_lowercase().contains(&query)
+                        }) {
+                            if ui.button(label).clicked() {
+                                selected = Some(action);
+                            }
+                        }
+                    });
+                if let Some(action) = selected {
+                    match action.as_str() {
+                        _ if action.starts_with("file:") => {
+                            if let Ok(index) = action[5..].parse::<usize>()
+                                && let Some(path) = self.docs.get(index).map(|doc| doc.path.clone())
+                            {
+                                self.open_file(path);
+                            }
+                        }
+                        "folder" => self.open_folder(),
+                        "new-file" => self.new_file(),
+                        "new-chat" => {
+                            self.chat.clear();
+                            self.steps.clear();
+                            self.journal.clear();
+                            self.previous_run = None;
+                        }
+                        "files" => self.show_files = !self.show_files,
+                        "chat" => self.show_team = !self.show_team,
+                        "settings" => self.show_settings = true,
+                        "builder" => {
+                            self.show_settings = true;
+                            self.settings_tab = SettingsTab::AgentsSkills;
+                        }
+                        "remote" => {
+                            self.show_settings = true;
+                            self.settings_tab = SettingsTab::Remote;
+                        }
+                        "rea" => {
+                            self.show_settings = true;
+                            self.settings_tab = SettingsTab::Rea;
+                        }
+                        _ if action.starts_with("custom:") => {
+                            let name = &action["custom:".len()..];
+                            if let Some(command) = self
+                                .catalog
+                                .commands
+                                .iter()
+                                .find(|command| command.name == name)
+                            {
+                                self.task = command.prompt.clone();
+                                self.show_team = true;
+                                self.tab = TeamTab::Chat;
+                            }
+                        }
+                        _ if action.starts_with("workflow:") => {
+                            let name = &action["workflow:".len()..];
+                            if let Some(workflow) = self
+                                .catalog
+                                .workflows
+                                .iter()
+                                .find(|workflow| workflow.name == name)
+                                .cloned()
+                            {
+                                self.task = workflow.description;
+                                self.team_mode = true;
+                                self.show_team = true;
+                                self.tab = TeamTab::Chat;
+                                let profiles = self.catalog.agents.clone();
+                                for profile in profiles.into_iter().filter(|profile| {
+                                    profile.active && workflow.agent_names.contains(&profile.name)
+                                }) {
+                                    if !self.agents.iter().any(|agent| agent.name == profile.name) {
+                                        self.agents.push(Agent {
+                                            name: profile.name,
+                                            provider: profile.provider,
+                                            model: profile.model,
+                                            role: profile.role,
+                                            instructions: profile.instructions,
+                                            effort: Some(profile.effort.min(2)),
+                                            allow_tools: profile.allow_tools,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.search.clear();
+                    close_palette = true;
+                }
+            });
+        if close_palette {
+            open = false;
+        }
+        self.show_palette = open;
+    }
+}
+
+fn provider_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Codex => "ChatGPT",
+        Provider::Gemini => "Gemini",
+        Provider::Claude => "Claude",
+    }
+}
+
+fn provider_picker(ui: &mut egui::Ui, id: impl std::hash::Hash, provider: &mut Provider) {
+    egui::ComboBox::from_id_salt(id)
+        .width(79.0)
+        .selected_text(provider_name(*provider))
+        .show_ui(ui, |ui| {
+            for choice in Provider::ALL {
+                ui.selectable_value(provider, choice, provider_name(choice));
+            }
+        });
+}
+
+fn model_picker(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    model: &mut String,
+    custom: &mut bool,
+    catalogue: &[models::Model],
+    note: &str,
+) -> bool {
+    let title = if model.is_empty() {
+        "Modèle par défaut".to_owned()
+    } else {
+        catalogue
+            .iter()
+            .find(|entry| entry.id == *model)
+            .map(|entry| entry.name.as_str())
+            .unwrap_or(model)
+            .chars()
+            .take(26)
+            .collect()
+    };
+    let mut refresh = false;
+    egui::ComboBox::from_id_salt(id)
+        .width(138.0)
+        .selected_text(title)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(model.is_empty() && !*custom, "Modèle par défaut")
+                .clicked()
+            {
+                model.clear();
+                *custom = false;
+                ui.close();
+            }
+            for entry in catalogue {
+                if ui
+                    .selectable_label(*model == entry.id, &entry.name)
+                    .on_hover_text(&entry.id)
+                    .clicked()
+                {
+                    model.clone_from(&entry.id);
+                    *custom = false;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if !note.is_empty() {
+                ui.label(RichText::new(note).small().color(MUTED));
+            }
+            if ui.button("Actualiser le catalogue").clicked() {
+                refresh = true;
+            }
+            if ui.button("Saisir un identifiant…").clicked() {
+                *custom = true;
+                ui.close();
+            }
+        });
+    if *custom {
+        ui.add(
+            egui::TextEdit::singleline(model)
+                .hint_text("Identifiant du modèle")
+                .desired_width(140.0)
+                .char_limit(100),
+        );
+    }
+    refresh
+}
+
+impl eframe::App for Studio {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.poll(ctx);
+        self.poll_auxiliary(ctx);
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            self.save();
+        }
+        if ctx.input_mut(|input| {
+            input.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::P,
+            )
+        }) {
+            self.show_palette = true;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::B)) {
+            self.show_files = !self.show_files;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::J)) {
+            self.show_team = !self.show_team;
+        }
+        if ctx.input(|input| input.viewport().close_requested())
+            && self.docs.iter().any(Document::dirty)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.status("Enregistre les fichiers modifiés avant de quitter.", true);
+        }
+        self.chrome(ctx);
+        self.explore(ctx);
+        self.team(ctx);
+        self.editor(ctx);
+        if self.show_connections {
+            self.connection_window(ctx);
+        }
+        if self.show_agents {
+            self.agents_window(ctx);
+        }
+        if self.show_sessions {
+            self.sessions_window(ctx);
+        }
+        if self.show_settings {
+            self.settings_window(ctx);
+        }
+        if self.show_palette {
+            self.palette_window(ctx);
+        }
+    }
+}
