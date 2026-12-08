@@ -24,11 +24,14 @@ impl Host {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b".-:%".contains(&byte));
         let valid_user = !self.username.is_empty()
+            && !self.username.starts_with('-')
             && self
                 .username
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
-        if !valid_host || !valid_user || self.port == 0 {
+        let valid_path =
+            self.remote_path.len() <= 1024 && !self.remote_path.chars().any(char::is_control);
+        if !valid_host || !valid_user || self.port == 0 || !valid_path {
             return Err("Indique un hôte, un utilisateur et un port SSH valides.".into());
         }
         if let Some(key) = &self.identity_file
@@ -167,11 +170,89 @@ mod tests {
         assert!(host.validate().is_err());
         let host = Host {
             address: "example.com".into(),
+            username: "-oProxyCommand=bad".into(),
+            port: 22,
+            ..Host::default()
+        };
+        assert!(host.validate().is_err());
+        let host = Host {
+            address: "example.com".into(),
             username: "user;id".into(),
             port: 22,
             ..Host::default()
         };
         assert!(host.validate().is_err());
+    }
+
+    #[test]
+    fn validates_profile_fields_and_remote_path() {
+        let host = Host {
+            name: "Build".into(),
+            address: "build.example.net".into(),
+            port: 2222,
+            username: "studio-user".into(),
+            remote_path: "/srv/studio project".into(),
+            ..Host::default()
+        };
+        assert!(host.validate().is_ok());
+        assert!(
+            Host {
+                port: 0,
+                ..host.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            Host {
+                remote_path: "/srv/project\nwhoami".into(),
+                ..host
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ssh_command_uses_noninteractive_connection_timeout() {
+        let host = Host {
+            address: "build.example.net".into(),
+            port: 2222,
+            username: "studio-user".into(),
+            ..Host::default()
+        };
+        let command = host.command(true, false).unwrap();
+        let args = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "2222",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=8",
+                "studio-user@build.example.net"
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_remote_install_clients_before_starting_ssh() {
+        let host = Host {
+            address: "build.example.net".into(),
+            port: 22,
+            username: "studio-user".into(),
+            ..Host::default()
+        };
+        assert!(
+            host.install_rea("bad;touch /tmp/marker")
+                .unwrap_err()
+                .contains("non pris en charge")
+        );
     }
 
     #[test]

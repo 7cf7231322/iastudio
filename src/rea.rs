@@ -1,6 +1,6 @@
 use std::{
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
 };
 
 fn supported(version: &str) -> bool {
@@ -39,7 +39,7 @@ pub fn check() -> Result<String, String> {
     Ok(format!("Node.js {version} · prêt pour REA"))
 }
 
-pub fn setup(project: &Path, client: &str) -> Result<(), String> {
+pub fn setup(project: &Path, client: &str) -> Result<Child, String> {
     const CLIENTS: &[&str] = &[
         "codex",
         "claude_code",
@@ -80,7 +80,6 @@ pub fn setup(project: &Path, client: &str) -> Result<(), String> {
     }
     command
         .spawn()
-        .map(|_| ())
         .map_err(|error| format!("Impossible de démarrer la configuration REA : {error}"))
 }
 

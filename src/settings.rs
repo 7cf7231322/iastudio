@@ -8,6 +8,7 @@ pub struct Settings {
     pub theme: Theme,
     pub preset: Preset,
     pub custom_preset: Option<String>,
+    pub selected_models: [String; 3],
     pub hosts: Vec<Host>,
     pub selected_host: usize,
     pub rea_client: String,
@@ -19,6 +20,7 @@ impl Default for Settings {
             theme: Theme::default(),
             preset: Preset::default(),
             custom_preset: None,
+            selected_models: std::array::from_fn(|_| String::new()),
             hosts: Vec::new(),
             selected_host: 0,
             rea_client: "codex".into(),
@@ -55,4 +57,24 @@ pub fn save(settings: &Settings) -> Result<(), String> {
         .persist(&path)
         .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_models_round_trip_and_old_settings_use_defaults() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.selected_models, ["", "", ""]);
+        settings.selected_models = [
+            "codex-model".into(),
+            "gemini-model".into(),
+            "claude-model".into(),
+        ];
+
+        let encoded = serde_json::to_string(&settings).unwrap();
+        let restored: Settings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.selected_models, settings.selected_models);
+    }
 }
