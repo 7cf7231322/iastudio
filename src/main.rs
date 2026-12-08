@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-const MUTED: Color32 = Color32::from_rgb(159, 174, 193);
+const MUTED: Color32 = Color32::from_gray(175);
 
 fn main() -> eframe::Result<()> {
     let logo = logo_image();
@@ -66,6 +66,7 @@ fn main() -> eframe::Result<()> {
 fn logo_image() -> Option<egui::IconData> {
     let image = image::load_from_memory(include_bytes!("../assets/Studio-IA-logo.png"))
         .ok()?
+        .grayscale()
         .thumbnail(128, 128)
         .to_rgba8();
     Some(egui::IconData {
@@ -202,11 +203,11 @@ impl FileTree {
                 });
         } else {
             let (glyph, color) = match self.path.extension().and_then(|ext| ext.to_str()) {
-                Some("rs") => ("Rs", Color32::from_rgb(235, 159, 119)),
-                Some("toml" | "lock" | "json" | "yml") => ("{}", Color32::from_rgb(232, 199, 110)),
-                Some("md" | "txt") => ("Md", Color32::from_rgb(138, 187, 240)),
-                Some("js" | "cjs") => ("JS", Color32::from_rgb(238, 215, 106)),
-                Some("png" | "jpg" | "svg") => ("Im", Color32::from_rgb(214, 159, 232)),
+                Some("rs") => ("Rs", Color32::from_gray(171)),
+                Some("toml" | "lock" | "json" | "yml") => ("{}", Color32::from_gray(180)),
+                Some("md" | "txt") => ("Md", Color32::from_gray(188)),
+                Some("js" | "cjs") => ("JS", Color32::from_gray(186)),
+                Some("png" | "jpg" | "svg") => ("Im", Color32::from_gray(202)),
                 _ => ("·", MUTED),
             };
             let mut row = egui::text::LayoutJob::default();
@@ -327,6 +328,8 @@ struct Studio {
     download_updates: Vec<Receiver<Result<PathBuf, String>>>,
     search: String,
     show_palette: bool,
+    palette_ready: bool,
+    palette_index: usize,
     confirm_remote_install: bool,
     tab: TeamTab,
 }
@@ -447,6 +450,8 @@ impl Studio {
             download_updates: Vec::new(),
             search: String::new(),
             show_palette: false,
+            palette_ready: false,
+            palette_index: 0,
             confirm_remote_install: false,
             tab: TeamTab::Chat,
         }
@@ -1252,7 +1257,7 @@ impl Studio {
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         if self.error {
-                            Color32::LIGHT_RED
+                            Color32::from_gray(238)
                         } else {
                             self.settings.theme.accent()
                         },
@@ -1399,7 +1404,7 @@ impl Studio {
                                 for message in &self.chat {
                                     egui::Frame::new()
                                         .fill(if message.user {
-                                            Color32::from_rgb(27, 48, 62)
+                                            Color32::from_gray(46)
                                         } else {
                                             self.settings.theme.surface()
                                         })
@@ -1444,7 +1449,7 @@ impl Studio {
                                         ui.label(&step.assignment);
                                         ui.label(&step.usage);
                                         if !step.error.is_empty() {
-                                            ui.colored_label(Color32::LIGHT_RED, &step.error);
+                                            ui.colored_label(Color32::from_gray(238), &step.error);
                                         }
                                         ui.label(&step.report);
                                     },
@@ -1672,7 +1677,7 @@ impl Studio {
                 self.retry(step.clone());
             }
             if !step.error.is_empty() {
-                ui.colored_label(Color32::LIGHT_RED, &step.error);
+                ui.colored_label(Color32::from_gray(238), &step.error);
             }
             egui::ScrollArea::vertical()
                 .id_salt("rapport")
@@ -1846,9 +1851,9 @@ impl Studio {
                         );
                         for line in diff.lines() {
                             let color = if line.starts_with('+') && !line.starts_with("+++") {
-                                Color32::from_rgb(130, 220, 160)
+                                Color32::from_gray(170)
                             } else if line.starts_with('-') && !line.starts_with("---") {
-                                Color32::from_rgb(245, 120, 130)
+                                Color32::from_gray(165)
                             } else {
                                 MUTED
                             };
@@ -2860,16 +2865,43 @@ impl Studio {
     }
 
     fn palette_window(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.show_palette = false;
+            self.search.clear();
+            return;
+        }
         let mut open = self.show_palette;
         let mut close_palette = false;
-        egui::Window::new("Palette de commandes")
+        let width = (ctx.content_rect().width() - 48.0).clamp(280.0, 620.0);
+        egui::Window::new("Recherche Studio IA")
             .open(&mut open)
-            .default_width(430.0)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 49.0])
+            .default_width(width)
+            .frame(egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(9)))
             .show(ctx, |ui| {
-                ui.add(
+                ui.set_min_width(width);
+                let enter =
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                let up =
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+                let down =
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+                let input = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("Rechercher un fichier ouvert ou une commande"),
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Fichier ouvert, commande ou workflow…"),
                 );
+                if !self.palette_ready {
+                    input.request_focus();
+                    self.palette_ready = true;
+                    self.palette_index = 0;
+                }
+                if input.changed() {
+                    self.palette_index = 0;
+                }
                 let query = self.search.to_lowercase();
                 let mut commands: Vec<(String, String)> = [
                     ("Ouvrir un dossier", "folder"),
@@ -2894,18 +2926,43 @@ impl Studio {
                 commands.extend(self.catalog.workflows.iter().map(|workflow| {
                     (workflow.name.clone(), format!("workflow:{}", workflow.name))
                 }));
-                commands.extend(self.docs.iter().enumerate().map(|(index, doc)| {
+                let files = self.docs.iter().enumerate().rev().map(|(index, doc)| {
                     let path = doc.path.strip_prefix(&self.project).unwrap_or(&doc.path);
                     (path.display().to_string(), format!("file:{index}"))
-                }));
+                });
+                let results: Vec<_> = files
+                    .chain(commands)
+                    .filter(|(label, _)| query.is_empty() || label.to_lowercase().contains(&query))
+                    .collect();
+                let last = results.len().saturating_sub(1);
+                self.palette_index = self.palette_index.min(last);
+                if up {
+                    self.palette_index = self.palette_index.saturating_sub(1);
+                }
+                if down {
+                    self.palette_index = (self.palette_index + 1).min(last);
+                }
                 let mut selected = None;
+                if results.is_empty() {
+                    ui.label(RichText::new("Aucun résultat").color(MUTED));
+                }
                 egui::ScrollArea::vertical()
-                    .max_height(380.0)
+                    .max_height(310.0)
                     .show(ui, |ui| {
-                        for (label, action) in commands.into_iter().filter(|(label, _)| {
-                            query.is_empty() || label.to_lowercase().contains(&query)
-                        }) {
-                            if ui.button(label).clicked() {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (index, (label, action)) in results.into_iter().enumerate() {
+                            let active = index == self.palette_index;
+                            let row = ui.add_sized(
+                                [ui.available_width(), 25.0],
+                                egui::Button::new(label)
+                                    .frame(false)
+                                    .selected(active)
+                                    .sense(egui::Sense::click()),
+                            );
+                            if active && (up || down) {
+                                row.scroll_to_me(None);
+                            }
+                            if row.clicked() || (enter && active) {
                                 selected = Some(action);
                             }
                         }
@@ -3144,7 +3201,7 @@ impl eframe::App for Studio {
             input.consume_key(
                 egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
                 egui::Key::P,
-            )
+            ) || input.consume_key(egui::Modifiers::COMMAND, egui::Key::P)
         }) {
             self.show_palette = true;
         }
@@ -3178,6 +3235,8 @@ impl eframe::App for Studio {
         }
         if self.show_palette {
             self.palette_window(ctx);
+        } else {
+            self.palette_ready = false;
         }
     }
 }
