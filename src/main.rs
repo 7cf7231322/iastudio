@@ -17,7 +17,7 @@ use engine::{Agent, Event, Integrations, Provider, Run, Step};
 use optimizer::Preset;
 use std::{
     env, fs,
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -94,6 +94,44 @@ struct Document {
     saved: String,
     text: String,
     bom: bool,
+    preview: Option<FilePreview>,
+}
+
+struct FilePreview {
+    size: u64,
+    offset: u64,
+    jump: String,
+}
+
+const PREVIEW_PAGE: u64 = 64 * 1024;
+const EDIT_IN_MEMORY: u64 = 8 * 1024 * 1024;
+
+fn read_file_page(path: &Path, offset: u64) -> Result<(u64, u64, String), String> {
+    let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
+    let size = file.metadata().map_err(|error| error.to_string())?.len();
+    let last = size.saturating_sub(1) / PREVIEW_PAGE * PREVIEW_PAGE;
+    let offset = (offset / PREVIEW_PAGE * PREVIEW_PAGE).min(last);
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(PREVIEW_PAGE)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    let text = if bytes.contains(&0) {
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        for (index, row) in bytes.chunks(16).enumerate() {
+            let _ = write!(text, "{:012X}  ", offset + index as u64 * 16);
+            for byte in row {
+                let _ = write!(text, "{byte:02X} ");
+            }
+            text.push('\n');
+        }
+        text
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    Ok((size, offset, text))
 }
 
 impl Document {
@@ -101,13 +139,19 @@ impl Document {
         if fs::metadata(&path)
             .map_err(|error| error.to_string())?
             .len()
-            > 2 * 1024 * 1024
+            > EDIT_IN_MEMORY
         {
-            return Err("L’éditeur accepte les fichiers texte de 2 Mio maximum.".into());
+            return Self::open_preview(path);
         }
-        let source = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let source = match fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                return Self::open_preview(path);
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         if source.contains('\0') {
-            return Err("Ce fichier n’est pas du texte UTF-8.".into());
+            return Self::open_preview(path);
         }
         let bom = source.starts_with('\u{feff}');
         let text = source.trim_start_matches('\u{feff}').to_owned();
@@ -116,14 +160,33 @@ impl Document {
             saved: text.clone(),
             text,
             bom,
+            preview: None,
+        })
+    }
+
+    fn open_preview(path: PathBuf) -> Result<Self, String> {
+        let (size, offset, text) = read_file_page(&path, 0)?;
+        Ok(Self {
+            path,
+            saved: String::new(),
+            text,
+            bom: false,
+            preview: Some(FilePreview {
+                size,
+                offset,
+                jump: "1".into(),
+            }),
         })
     }
 
     fn dirty(&self) -> bool {
-        self.text != self.saved
+        self.preview.is_none() && self.text != self.saved
     }
 
     fn save(&mut self) -> Result<(), String> {
+        if self.preview.is_some() {
+            return Err("Ce fichier est ouvert en lecture paginée.".into());
+        }
         if !self.dirty() {
             return Ok(());
         }
@@ -156,6 +219,28 @@ impl Document {
             .map_err(|error| error.to_string())?;
         self.saved.clone_from(&self.text);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod document_tests {
+    use super::*;
+
+    #[test]
+    fn large_file_opens_and_seeks_without_loading_it_all() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let block = vec![b'x'; PREVIEW_PAGE as usize];
+        for _ in 0..=EDIT_IN_MEMORY / PREVIEW_PAGE {
+            file.write_all(&block).unwrap();
+        }
+        file.write_all(b"derniere page").unwrap();
+        file.flush().unwrap();
+        let document = Document::open(file.path().into()).unwrap();
+        assert!(document.preview.is_some());
+        assert_eq!(document.text.len(), PREVIEW_PAGE as usize);
+        assert!(!document.dirty());
+        let (_, _, last) = read_file_page(file.path(), u64::MAX).unwrap();
+        assert_eq!(last, "derniere page");
     }
 }
 
@@ -279,6 +364,8 @@ struct Studio {
     connections: [Option<PathBuf>; 3],
     quotas: [String; 3],
     quota_updates: Vec<Receiver<(Provider, String)>>,
+    cli_install: Option<Receiver<(Provider, Result<Option<PathBuf>, String>)>>,
+    cli_install_status: [String; 3],
     agents: Vec<Agent>,
     director: Provider,
     model: String,
@@ -312,6 +399,7 @@ struct Studio {
     error: bool,
     show_files: bool,
     show_team: bool,
+    show_output: bool,
     show_connections: bool,
     show_agents: bool,
     show_sessions: bool,
@@ -382,6 +470,8 @@ impl Studio {
             connections: load_connections(),
             quotas: std::array::from_fn(|_| "Quota non vérifié".into()),
             quota_updates: Vec::new(),
+            cli_install: None,
+            cli_install_status: std::array::from_fn(|_| String::new()),
             agents: vec![
                 Agent {
                     name: "Vérification".into(),
@@ -434,6 +524,7 @@ impl Studio {
             error: has_startup_error,
             show_files: true,
             show_team: true,
+            show_output: true,
             show_connections: false,
             show_agents: false,
             show_sessions: false,
@@ -1055,6 +1146,32 @@ impl Studio {
     }
 
     fn poll_auxiliary(&mut self, ctx: &egui::Context) {
+        if let Some(receiver) = &self.cli_install {
+            match receiver.try_recv() {
+                Ok((provider, result)) => {
+                    self.cli_install = None;
+                    let index = provider as usize;
+                    self.cli_install_status[index] = match result {
+                        Ok(Some(path)) => {
+                            self.connections[index] = Some(path);
+                            self.catalogue_requested[index] = false;
+                            self.quotas[index] = "Quota non vérifié".into();
+                            self.save_connections();
+                            "CLI prête. Ouvre la connexion quand tu le souhaites.".into()
+                        }
+                        Ok(None) => {
+                            "Installation terminée. Relance le Studio ou sélectionne l’exécutable."
+                                .into()
+                        }
+                        Err(error) => error,
+                    };
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.cli_install = None,
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(250))
+                }
+            }
+        }
         let remote_status = &mut self.remote_status;
         self.remote_updates
             .retain(|receiver| match receiver.try_recv() {
@@ -1192,7 +1309,7 @@ impl Studio {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     |ui| {
                         if ui
-                            .add_enabled(self.history_cursor > 0, egui::Button::new("←"))
+                            .add_enabled(self.history_cursor > 0, egui::Button::new("<"))
                             .on_hover_text("Fichier précédent")
                             .clicked()
                         {
@@ -1201,7 +1318,7 @@ impl Studio {
                         if ui
                             .add_enabled(
                                 self.history_cursor + 1 < self.file_history.len(),
-                                egui::Button::new("→"),
+                                egui::Button::new(">"),
                             )
                             .on_hover_text("Fichier suivant")
                             .clicked()
@@ -1240,9 +1357,9 @@ impl Studio {
                         if ui.button("Paramètres").clicked() {
                             self.show_settings = true;
                         }
-                        ui.toggle_value(&mut self.show_team, "▤")
+                        ui.toggle_value(&mut self.show_team, "Équipe")
                             .on_hover_text("Afficher ou masquer le panneau d’équipe");
-                        ui.toggle_value(&mut self.show_files, "◧")
+                        ui.toggle_value(&mut self.show_files, "Fichiers")
                             .on_hover_text("Afficher ou masquer l’explorateur");
                     },
                 );
@@ -1297,9 +1414,30 @@ impl Studio {
                     }
                 });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    if rail_button(ui, "settings", self.show_settings, "Paramètres").clicked() {
-                        self.show_settings = true;
-                    }
+                    let gear = rail_button(ui, "settings", self.show_settings, "Gérer");
+                    egui::Popup::menu(&gear).show(|ui| {
+                        ui.set_min_width(210.0);
+                        if ui.button("Palette de commandes    Ctrl+P").clicked() {
+                            self.show_palette = true;
+                            ui.close();
+                        }
+                        if ui.button("Paramètres").clicked() {
+                            self.show_settings = true;
+                            ui.close();
+                        }
+                        if ui.button("Connexions et installation des CLI").clicked() {
+                            self.show_connections = true;
+                            ui.close();
+                        }
+                        if ui.button("Sessions").clicked() {
+                            self.show_sessions = true;
+                            ui.close();
+                        }
+                        ui.separator();
+                        ui.checkbox(&mut self.show_files, "Explorateur");
+                        ui.checkbox(&mut self.show_team, "Panneau d’équipe");
+                        ui.checkbox(&mut self.show_output, "Panneau Sortie");
+                    });
                 });
             });
         if !self.show_files {
@@ -1688,6 +1826,35 @@ impl Studio {
     }
 
     fn editor(&mut self, ctx: &egui::Context) {
+        if self.show_output {
+            egui::TopBottomPanel::bottom("sortie-studio")
+                .default_height(145.0)
+                .height_range(85.0..=340.0)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Sortie").strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Fermer").clicked() {
+                                self.show_output = false;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if self.journal.is_empty() {
+                                ui.label(
+                                    RichText::new("Aucune sortie pour le moment.").color(MUTED),
+                                );
+                            }
+                            for line in &self.journal {
+                                ui.label(RichText::new(line).monospace().small());
+                            }
+                        });
+                });
+        }
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.pending_proposal.is_some() {
                 self.diff_preview(ui);
@@ -1787,6 +1954,66 @@ impl Studio {
                     .color(MUTED)
                     .small(),
                 );
+                if let Some(view) = &mut doc.preview {
+                    let mut requested = None;
+                    let page = view.offset / PREVIEW_PAGE + 1;
+                    let count = view.size.div_ceil(PREVIEW_PAGE).max(1);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!(
+                            "Lecture seule · {} octets · page {page}/{count}",
+                            view.size
+                        ));
+                        if ui
+                            .add_enabled(page > 1, egui::Button::new("Précédente"))
+                            .clicked()
+                        {
+                            requested = Some(view.offset.saturating_sub(PREVIEW_PAGE));
+                        }
+                        if ui
+                            .add_enabled(page < count, egui::Button::new("Suivante"))
+                            .clicked()
+                        {
+                            requested = Some(view.offset.saturating_add(PREVIEW_PAGE));
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(&mut view.jump)
+                                .desired_width(80.0)
+                                .hint_text("Page"),
+                        );
+                        if ui.button("Aller à la page").clicked() {
+                            requested = view
+                                .jump
+                                .trim()
+                                .parse::<u64>()
+                                .ok()
+                                .map(|n| n.saturating_sub(1).saturating_mul(PREVIEW_PAGE));
+                        }
+                    });
+                    if let Some(offset) = requested {
+                        match read_file_page(&doc.path, offset) {
+                            Ok((size, offset, text)) => {
+                                view.size = size;
+                                view.offset = offset;
+                                view.jump = (offset / PREVIEW_PAGE + 1).to_string();
+                                doc.text = text;
+                            }
+                            Err(error) => {
+                                self.status = error;
+                                self.error = true;
+                            }
+                        }
+                    }
+                    egui::ScrollArea::both()
+                        .id_salt((&doc.path, view.offset))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut doc.text.as_str())
+                                    .code_editor()
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                    return;
+                }
                 egui::ScrollArea::both().id_salt(&doc.path).show(ui, |ui| {
                     ui.add_sized(
                         [ui.available_width(), ui.available_height()],
@@ -1880,7 +2107,7 @@ impl Studio {
             .open(&mut open)
             .default_width(560.0)
             .show(ctx, |ui| {
-                ui.label("Choisis les exécutables et connecte chaque compte dans sa CLI.");
+                ui.label("Installe une CLI ou sélectionne celle que tu utilises déjà. La connexion au compte se fait dans la CLI.");
                 for provider in Provider::ALL {
                     let index = provider as usize;
                     ui.separator();
@@ -1895,6 +2122,12 @@ impl Studio {
                         ui.label("CLI non configurée");
                     }
                     ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(self.cli_install.is_none(), egui::Button::new("Installer via WinGet")).clicked() {
+                            let (sender, receiver) = mpsc::channel();
+                            self.cli_install = Some(receiver);
+                            self.cli_install_status[index] = "Téléchargement et installation en cours…".into();
+                            thread::spawn(move || { let _ = sender.send((provider, installer::install_cli(provider))); });
+                        }
                         if ui.button("Choisir la CLI").clicked() {
                             if let Some(path) = rfd::FileDialog::new()
                                 .add_filter("Exécutable", &["exe"])
@@ -1936,6 +2169,9 @@ impl Studio {
                         }
                     });
                     ui.colored_label(self.settings.theme.accent(), &self.quotas[index]);
+                    if !self.cli_install_status[index].is_empty() {
+                        ui.label(&self.cli_install_status[index]);
+                    }
                 }
                 ui.separator();
                 ui.checkbox(
@@ -2814,6 +3050,11 @@ impl Studio {
                         ui.label(&self.remote_status);
                     }
                     SettingsTab::Downloads => {
+                        ui.heading("Installation des fournisseurs");
+                        if ui.button("Gérer les connexions et installer une CLI").clicked() {
+                            self.show_connections = true;
+                        }
+                        ui.separator();
                         ui.heading("Téléchargements à la demande");
                         ui.label("Aucun modèle lourd n’est livré avec l’application. Les fichiers téléchargés ne sont jamais exécutés automatiquement.");
                         ui.add(
