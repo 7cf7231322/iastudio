@@ -1,0 +1,53 @@
+# Changelog
+
+## Unreleased
+
+### Added
+
+- Basic LSP diagnostics for Rust, Python, JavaScript, TypeScript, and Go when the matching language server is installed and available in `PATH`.
+- Clipboard image attachments with `Ctrl+V`, local PNG storage, and the option to remove an image before sending.
+- Increased the project copy limit to 1 GiB; the 30,000-file and preview limits are unchanged.
+- Experimental Supabase email/password sign-up and sign-in, one-way conversation upload (manual or opt-in for new conversations), and manual upload of attached PNGs to a private Storage bucket.
+- A Supabase SQL migration with initial tables, per-user RLS policies, and a private attachments bucket. Apply and verify this migration in the target Supabase project before using cloud features.
+- Release builds for Windows x64, Linux x86_64, macOS Intel x64, and Apple Silicon ARM64. The Windows installer is retained. Automated tests run on Windows only; Linux and macOS are built without tests.
+- English-first, French-second README and website documentation.
+- Updated the GitHub Wiki home page to match the current project and Supabase status.
+
+### Limitations
+
+- Supabase synchronization is local-to-cloud only; cloud history is not downloaded or merged. Project files, cloud settings, and realtime updates are not integrated.
+- Image upload is manual and only covers images attached to the current conversation. Images are not sent to the AI model for analysis.
+- Authentication sessions remain in memory and require signing in again after restarting Studio IA.
+- Open VSX and general VS Code extension hosting are not supported by the native Studio IA application.
+
+### Vérifications requises avant publication
+
+- Appliquer la migration Supabase et vérifier Auth, la synchro et Storage avec un compte de test.
+- Exécuter le workflow GitHub de release pour confirmer les builds et les assets de chaque plateforme.
+
+## Français
+
+### À venir
+
+#### Ajouté
+
+- Diagnostics LSP de base pour Rust, Python, JavaScript, TypeScript et Go si le serveur de langage correspondant est installé et accessible dans `PATH`.
+- Pièces jointes d’images du presse-papiers avec `Ctrl+V`, stockage PNG local et possibilité de retirer une image avant l’envoi.
+- Limite de copie du projet portée à 1 Gio ; le plafond de 30 000 fichiers et les limites d’aperçu restent inchangés.
+- Authentification Supabase expérimentale par e-mail/mot de passe, envoi unidirectionnel des conversations (manuel ou opt-in pour les nouvelles conversations) et téléversement manuel des PNG attachés vers un bucket Storage privé.
+- Migration SQL Supabase avec tables initiales, policies RLS par utilisateur et bucket privé pour les pièces jointes. Appliquer et vérifier cette migration dans le projet Supabase cible avant d’utiliser les fonctions cloud.
+- Builds de release pour Windows x64, Linux x86_64, macOS Intel x64 et Apple Silicon ARM64. L’installateur Windows est conservé. Les tests automatisés s’exécutent uniquement sous Windows ; Linux et macOS sont compilés sans tests.
+- README et documentation du site en anglais d’abord, puis en français.
+- Page d’accueil de la Wiki GitHub mise à jour pour refléter l’état réel du projet et de Supabase.
+
+#### Limites
+
+- La synchronisation Supabase va uniquement du local vers le cloud ; l’historique distant n’est ni téléchargé ni fusionné. Les fichiers de projet, réglages cloud et mises à jour en temps réel ne sont pas intégrés.
+- Le téléversement d’image est manuel et ne concerne que les images attachées à la conversation active. Les images ne sont pas transmises au modèle d’IA pour analyse.
+- La session d’authentification reste en mémoire ; il faut se reconnecter après le redémarrage de Studio IA.
+- Open VSX et l’hébergement général d’extensions VS Code ne sont pas pris en charge par l’application native Studio IA.
+
+#### À vérifier avant publication
+
+- Appliquer la migration Supabase et vérifier Auth, la synchronisation et Storage avec un compte de test.
+- Exécuter le workflow GitHub de release afin de confirmer les builds et les fichiers de chaque plateforme.

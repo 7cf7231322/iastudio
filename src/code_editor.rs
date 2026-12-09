@@ -191,7 +191,7 @@ fn highlight(text: &str, language: Language, font: FontId, normal: Color32) -> L
     job
 }
 
-pub fn show(ui: &mut egui::Ui, path: &Path, page: Option<u64>, text: &mut dyn TextBuffer) {
+pub fn show(ui: &mut egui::Ui, path: &Path, page: Option<u64>, text: &mut dyn TextBuffer) -> bool {
     let language = Language::detect(path);
     ui.label(
         egui::RichText::new(if page.is_some() {
@@ -239,6 +239,7 @@ pub fn show(ui: &mut egui::Ui, path: &Path, page: Option<u64>, text: &mut dyn Te
                 })
         });
     let scroll = frame.inner;
+    let changed = scroll.inner.response.changed();
     let rows = &scroll.inner.galley.rows;
     let origin = scroll.inner.galley_pos.y;
     let viewport = scroll.inner_rect;
@@ -285,6 +286,7 @@ pub fn show(ui: &mut egui::Ui, path: &Path, page: Option<u64>, text: &mut dyn Te
             Color32::from_white_alpha(26),
         );
     }
+    changed
 }
 
 #[cfg(test)]

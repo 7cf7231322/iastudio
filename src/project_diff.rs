@@ -6,7 +6,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PROJECT_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_PROJECT_FILES: usize = 30_000;
 const MAX_CHANGED_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PROPOSAL_BYTES: u64 = 32 * 1024 * 1024;
@@ -241,7 +241,7 @@ fn copy_tree(source: &Path, destination: &Path, limits: &mut CopyLimits) -> Resu
             limits.files += 1;
             limits.bytes = limits.bytes.saturating_add(metadata.len());
             if limits.files > MAX_PROJECT_FILES || limits.bytes > MAX_PROJECT_BYTES {
-                return Err("Le projet dépasse les limites de copie pour l’aperçu (30 000 fichiers / 512 Mio).".into());
+                return Err("Le projet dépasse les limites de copie pour l’aperçu (30 000 fichiers / 1 Gio).".into());
             }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -541,5 +541,26 @@ mod tests {
         assert!(project.path().join("remove.txt").exists());
         proposal.apply().unwrap();
         assert!(!project.path().join("remove.txt").exists());
+    }
+
+    #[test]
+    fn project_copy_accepts_one_gibibyte_and_rejects_more() {
+        let source = tempfile::tempdir().unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        fs::write(source.path().join("one-byte.txt"), b"x").unwrap();
+
+        let mut limits = CopyLimits {
+            files: 0,
+            bytes: MAX_PROJECT_BYTES - 1,
+        };
+        copy_tree(source.path(), destination.path(), &mut limits).unwrap();
+        assert_eq!(limits.bytes, MAX_PROJECT_BYTES);
+
+        let second_destination = tempfile::tempdir().unwrap();
+        assert!(
+            copy_tree(source.path(), second_destination.path(), &mut limits)
+                .unwrap_err()
+                .contains("1 Gio")
+        );
     }
 }

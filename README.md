@@ -1,50 +1,142 @@
 # Studio IA
 
-[Site et documentation](https://7cf7231322.github.io/iastudio/) · [Versions Windows](https://github.com/7cf7231322/iastudio/releases)
+[Website and documentation](https://7cf7231322.github.io/iastudio/) · [Releases](https://github.com/7cf7231322/iastudio/releases)
 
-Application de bureau Windows native écrite en Rust avec `eframe`/`egui` (pas de frontend Web embarqué). L’explorateur, l’éditeur à onglets, le chat, l’orchestrateur multi-agent, les sous-tâches et les paramètres sont natifs. Les modèles sont appelés par les CLIs configurées dans **Connexions**; aucun modèle lourd ni fournisseur n’est préinstallé.
+Studio IA is a native Rust desktop application built with `eframe`/`egui`; it does not embed a web frontend. Release builds target Windows x64, Linux x86_64, and macOS Intel and Apple Silicon. The explorer, tabbed editor, chat, multi-agent orchestrator, subtasks, and settings are native. Models are accessed through the CLIs you configure; no large model or provider is bundled.
+
+## Architecture
+
+- `src/main.rs`: egui application, editor, chat, and panel integration.
+- `src/theme.rs`: native Noir & Violet, Graphite, and Blue & Mint themes.
+- `src/settings.rs`: locally persisted preferences.
+- `src/studio_builder.rs`: persistent JSON catalog of custom agents, skills, presets, workflows, and commands.
+- `src/optimizer.rs`: effort, timeout, and fallback presets.
+- `src/remote.rs` and `src/installer.rs`: SSH connections, remote REA setup, and explicit HTTPS downloads.
+- `src/rea.rs`: REA prerequisite checks and setup configuration.
+- `src/supabase.rs`: local Supabase configuration and REST/Auth/Storage calls.
+- `src/engine.rs`, `src/models.rs`, `src/sessions.rs`, `src/conversation_history.rs`: orchestration, CLI catalogs, session import, and chat history.
+- `src/lsp.rs`: asynchronous LSP client for basic diagnostics in Rust, Python, JavaScript, TypeScript, and Go.
+- `assets/`: logo and local Antigravity session reader.
+- `extensions/studio-ia-vscode/`: separate Studio IA extension for VS Code and Cursor. Studio IA itself does **not** host VS Code extensions.
+- `site/`: static GitHub Pages website and guide (HTML/CSS, no JavaScript), in English and French.
+- `installer/Studio-IA.iss`: Windows Inno Setup installer.
+- `.github/workflows/`: release and Pages automation.
+
+## Using Studio IA
+
+1. Open a project folder.
+2. In **Connections**, choose or detect the CLIs you want to use. **Connect** opens the corresponding CLI for manual sign-in. Studio IA saves executable paths in its local preferences.
+3. In the chat bar, choose **ChatGPT**, **Gemini**, or **Claude**, then a model from the catalog. The selected model is remembered per provider. ChatGPT and Gemini catalogs come from configured CLIs; Claude Code provides Opus, Sonnet, and Haiku aliases. The Anthropic catalog is fetched only when an API credential is available. You can also enter a model identifier.
+4. Send with **Enter**; **Shift+Enter** inserts a line break. The **+** menu enables specialists, attaches a session, or changes the effort level. In **Subtasks**, select a row to inspect its report and token usage or rerun that step.
+
+Codex and Antigravity quotas are shown only when their CLIs expose them. For Claude Code, use its interactive `/usage` command. Fallback behavior depends on the selected preset and applies only to read-only calls. When writing is enabled, the agent works on a temporary copy (excluding `.git`, `target`, `node_modules`, `.venv`, and `venv`). Studio IA previews added, modified, and deleted text files; the original project changes only after you confirm **Apply all changes**. A concurrency check refuses to apply a file changed since the preview was made. Binary changes are rejected. Copy limits: 1 GiB / 30,000 files; preview limit: 32 MiB total and 8 MiB per file.
+
+The **History** panel stores Studio IA conversations locally and can reopen them or export the active conversation as JSON or Markdown. Task responses remain attached to the conversation that started them, even if you open another conversation. **Sessions** searches recent local Codex, Claude Code, and Antigravity CLI conversations when opened, and can import JSONL, JSON, Markdown, and TXT exports. Reading Antigravity databases requires Node.js 22.13 or later through the bundled reader. An attached conversation is included as reference text for the next message.
+
+During a task, Studio IA shows active agents and phases and marks proposed files in the explorer. The editor previews each file; you can apply or reject changes one by one or handle the full proposal. Unhandled files remain pending, and no proposed change is applied before confirmation.
+
+Agents and skills created in **Settings → Agents & Skills** are stored locally and can be imported/exported as JSON. Active agents can be added to a task team. Agent-specific instructions and selected skills are passed to the model as context. Write access remains governed by the chat's global permission.
+
+Press **Ctrl+V** to add clipboard images to a message. Images are saved locally in the Studio IA attachments folder, and each can be removed before sending.
+
+### Supabase (experimental)
+
+Supabase configuration is local to the application. Email/password authentication is available. Conversation data syncs **one way, from Studio IA to Supabase**; this is not a two-way merge or a download of cloud conversations. Images currently attached to a conversation can be uploaded manually. This does not synchronize project files or other attachments, and there are no cloud settings or realtime updates. The user must apply the provided migration to their Supabase project before using the cloud features. Do not put personal credentials, secret keys, or user-specific configuration in source files or share them.
+
+### Language server diagnostics
+
+Basic diagnostics are available for Rust, Python, JavaScript, TypeScript, and Go. Studio IA attempts to start `rust-analyzer`, `pyright-langserver`, `typescript-language-server`, or `gopls` when editing the corresponding file. These language servers are **not bundled**; install and configure them separately so they are available in `PATH`. If a server is unavailable, editing still works. This integration does not provide visible completion, code actions, diagnostic range highlighting, or per-server configuration. Other languages, including PowerShell, are not supported by this integration.
+
+### Remote hosts and REA
+
+SSH profiles store metadata and a key-file path, never key contents or passwords. SSH tests use OpenSSH non-interactively; interactive connections open in an external terminal. Studio IA does not provide a remote server daemon. After confirmation, remote setup runs `npx rea-agents setup` on the host for the chosen client. Explicit HTTPS downloads save a file locally without executing it.
+
+REA requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ according to its official documentation. Use **Settings → REA Integration** to check Node.js and start setup in the current project.
+
+## Build and release
+
+To build and test on Windows with stable Rust and the Windows MSVC target:
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+cargo test --locked --target x86_64-pc-windows-msvc
+cargo build --locked --release --target x86_64-pc-windows-msvc
+```
+
+The executable is `target\x86_64-pc-windows-msvc\release\studio-ia.exe`.
+
+To create a Windows installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then run:
+
+```powershell
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss
+```
+
+The installer is written to `dist\Studio-IA-Setup.exe`. A release tag (`v*`) publishes the Windows x64 executable and installer, a Linux x86_64 archive, and macOS Intel x64 and Apple Silicon ARM64 archives to the [GitHub Release](https://github.com/7cf7231322/iastudio/releases). Automated tests run on Windows only; Linux and macOS builds are compiled without running tests.
+
+## GitHub Pages
+
+The static presentation site and guide are in `site/`; they have English and French content and use no JavaScript. In the repository's GitHub settings, choose **Settings → Pages → Build and deployment → GitHub Actions**. The Pages workflow publishes changes from `site/` pushed to `main` or `master`, and can also be started from **Actions → Deploy GitHub Pages → Run workflow**. The address is `https://<owner>.github.io/<repository>/`.
+
+---
+
+# Studio IA (français)
+
+[Site et documentation](https://7cf7231322.github.io/iastudio/) · [Releases](https://github.com/7cf7231322/iastudio/releases)
+
+Studio IA est une application de bureau native écrite en Rust avec `eframe`/`egui`, sans frontend Web embarqué. Les builds de release ciblent Windows x64, Linux x86_64 et macOS Intel et Apple Silicon. L’explorateur, l’éditeur à onglets, le chat, l’orchestrateur multi-agent, les sous-tâches et les paramètres sont natifs. Les modèles sont appelés par les CLI configurées ; aucun modèle lourd ni fournisseur n’est préinstallé.
 
 ## Architecture
 
 - `src/main.rs` : application egui, éditeur, chat et intégration des panneaux.
 - `src/theme.rs` : thèmes natifs Noir & Violet, Graphite et Bleu & Menthe.
-- `src/settings.rs` : préférences persistées dans `%LOCALAPPDATA%\Studio IA\settings.json`.
-- `src/studio_builder.rs` : catalogue JSON persistant d’agents, skills, presets, workflows et commandes personnalisés (`catalog.json`).
-- `src/optimizer.rs` : presets effort/délai/secours.
-- `src/remote.rs` et `src/installer.rs` : connexion SSH, préparation REA distante et téléchargement HTTPS explicite.
+- `src/settings.rs` : préférences enregistrées localement.
+- `src/studio_builder.rs` : catalogue JSON persistant d’agents, skills, presets, workflows et commandes personnalisés.
+- `src/optimizer.rs` : presets d’effort, de délai et de secours.
+- `src/remote.rs` et `src/installer.rs` : connexions SSH, préparation de REA à distance et téléchargements HTTPS explicites.
 - `src/rea.rs` : vérification des prérequis et configuration de REA.
+- `src/supabase.rs` : configuration Supabase locale et appels REST/Auth/Storage.
 - `src/engine.rs`, `src/models.rs`, `src/sessions.rs`, `src/conversation_history.rs` : orchestration, catalogues CLI, import de sessions et historique du chat.
+- `src/lsp.rs` : client LSP asynchrone pour les diagnostics de base en Rust, Python, JavaScript, TypeScript et Go.
 - `assets/` : logo et lecteur local de sessions Antigravity.
-- `extensions/studio-ia-vscode/` : extension Studio IA pour VS Code et Cursor.
-- `site/` : site vitrine et guide statiques pour GitHub Pages (HTML/CSS, sans JavaScript).
+- `extensions/studio-ia-vscode/` : extension Studio IA séparée pour VS Code et Cursor. Studio IA lui-même **n’héberge pas** d’extensions VS Code.
+- `site/` : site vitrine et guide statiques pour GitHub Pages (HTML/CSS, sans JavaScript), en anglais et en français.
 - `installer/Studio-IA.iss` : installateur Windows Inno Setup.
-- `.github/workflows/windows-release.yml` : tests, compilation MSVC et publication des artefacts sur les tags `v*`.
-- `.github/workflows/pages.yml` : publication du site statique sur GitHub Pages.
+- `.github/workflows/` : automatisations de release et de publication Pages.
 
 ## Utilisation
 
 1. Ouvrir un dossier de projet.
-2. Dans **Connexions**, choisir ou détecter les CLI souhaitées. Le bouton **Se connecter** ouvre la CLI correspondante pour la connexion manuelle. Seuls les chemins des exécutables sont enregistrés dans les préférences du Studio.
-3. Dans la barre de chat, choisir **ChatGPT**, **Gemini** ou **Claude**, puis un modèle du catalogue. Le modèle sélectionné est mémorisé par fournisseur dans les paramètres. ChatGPT et Gemini sont chargés à partir des CLI configurées. Claude Code propose les alias Opus, Sonnet et Haiku. Le catalogue Anthropic est récupéré si `ANTHROPIC_API_KEY` est disponible. La saisie d’un identifiant reste possible.
-4. Envoyer un message avec **Entrée**. **Maj + Entrée** insère une ligne. Le menu **+** permet d’activer les spécialistes, joindre une session ou régler l’intensité. Dans **Sous-tâches**, sélectionner une ligne pour lire son rapport, ses tokens et relancer l’étape.
+2. Dans **Connexions**, choisir ou détecter les CLI souhaitées. **Se connecter** ouvre la CLI correspondante pour la connexion manuelle. Studio IA enregistre les chemins des exécutables dans ses préférences locales.
+3. Dans la barre de chat, choisir **ChatGPT**, **Gemini** ou **Claude**, puis un modèle du catalogue. Le modèle sélectionné est mémorisé par fournisseur. Les catalogues ChatGPT et Gemini proviennent des CLI configurées ; Claude Code propose les alias Opus, Sonnet et Haiku. Le catalogue Anthropic est récupéré uniquement si un identifiant d’API est disponible. La saisie d’un identifiant de modèle reste possible.
+4. Envoyer avec **Entrée** ; **Maj + Entrée** insère une ligne. Le menu **+** permet d’activer des spécialistes, de joindre une session ou de régler l’intensité. Dans **Sous-tâches**, sélectionner une ligne pour lire son rapport, ses tokens ou relancer l’étape.
 
-Les quotas Codex et Antigravity sont lus uniquement quand leurs CLI les exposent. Pour Claude Code, consulter la commande interactive `/usage`. Le secours dépend du preset sélectionné et ne s’applique qu’aux appels en lecture seule. Quand l’écriture est autorisée, l’agent travaille sur une copie temporaire (hors `.git`, `target`, `node_modules`, `.venv` et `venv`) : Studio IA affiche un aperçu des fichiers texte ajoutés, modifiés ou supprimés. Le projet original ne change qu’après **Appliquer toutes les modifications**. Une vérification de concurrence refuse l’application si un fichier concerné a changé depuis l’aperçu. Les fichiers binaires modifiés sont refusés; limites de copie : 512 Mio / 30 000 fichiers, limite d’aperçu : 32 Mio au total et 8 Mio par fichier.
+Les quotas Codex et Antigravity sont affichés uniquement lorsque leurs CLI les exposent. Pour Claude Code, utiliser la commande interactive `/usage`. Le secours dépend du preset sélectionné et ne s’applique qu’aux appels en lecture seule. Quand l’écriture est autorisée, l’agent travaille sur une copie temporaire (hors `.git`, `target`, `node_modules`, `.venv` et `venv`). Studio IA affiche un aperçu des fichiers texte ajoutés, modifiés ou supprimés ; le projet original ne change qu’après confirmation de **Tout appliquer**. Une vérification de concurrence refuse l’application si un fichier concerné a changé depuis l’aperçu. Les fichiers binaires modifiés sont refusés. Limites de copie : 1 Gio / 30 000 fichiers ; limite d’aperçu : 32 Mio au total et 8 Mio par fichier.
 
-Le panneau **Historique** conserve localement les conversations de Studio IA dans `%LOCALAPPDATA%\Studio IA\conversations.json`; il permet de les rouvrir et d’exporter la conversation active en JSON ou Markdown. Une réponse de tâche reste liée à la conversation qui l’a lancée, même si une autre conversation est ouverte entre-temps. Le panneau **Sessions** recherche à son ouverture les conversations locales récentes de Codex, Claude Code et Antigravity CLI. Il accepte aussi les exports JSONL, JSON, Markdown et TXT. La lecture des bases Antigravity utilise Node.js 22.13 ou supérieur, via le lecteur embarqué. Une conversation jointe est utilisée comme texte de référence pour le prochain message.
+Le panneau **Historique** conserve localement les conversations de Studio IA et permet de les rouvrir ou d’exporter la conversation active en JSON ou Markdown. Une réponse de tâche reste liée à la conversation qui l’a lancée, même si une autre conversation est ouverte entre-temps. **Sessions** recherche à son ouverture les conversations locales récentes de Codex, Claude Code et Antigravity CLI, et accepte les exports JSONL, JSON, Markdown et TXT. La lecture des bases Antigravity utilise Node.js 22.13 ou supérieur via le lecteur embarqué. Une conversation jointe est utilisée comme texte de référence pour le prochain message.
 
-Pendant une tâche, Studio IA affiche les agents et phases en cours; les fichiers proposés sont marqués dans l’explorateur. L’aperçu montre le contenu dans l’éditeur et permet d’appliquer ou rejeter chaque fichier séparément, ou de traiter toutes les modifications à la fois. Les fichiers non traités restent dans la proposition en attente; rien n’est appliqué avant confirmation.
+Pendant une tâche, Studio IA affiche les agents et phases en cours et marque les fichiers proposés dans l’explorateur. L’éditeur permet d’examiner chaque fichier et d’appliquer ou rejeter les changements séparément, ou de traiter toute la proposition. Les fichiers non traités restent en attente ; rien n’est appliqué avant confirmation.
 
-Les agents et skills créés dans **Paramètres → Agents & Skills** sont stockés localement, peuvent être importés/exportés en JSON et les agents actifs peuvent être ajoutés à l’équipe d’une tâche. Les instructions propres aux agents et les skills sélectionnés sont transmises comme contexte au modèle. Les autorisations d’écriture restent contrôlées par l’option globale du chat.
+Les agents et skills créés dans **Paramètres → Agents & Skills** sont stockés localement et peuvent être importés/exportés en JSON. Les agents actifs peuvent être ajoutés à l’équipe d’une tâche. Leurs instructions et les skills sélectionnés sont transmis comme contexte au modèle. Les autorisations d’écriture restent contrôlées par l’option globale du chat.
 
-L’extension `extensions/studio-ia-vscode/` fonctionne dans VS Code/Cursor. Elle ne constitue pas un hôte d’extensions VS Code dans l’application native Studio IA.
+**Ctrl+V** ajoute au message les images du presse-papiers. Elles sont enregistrées localement dans le dossier des pièces jointes de Studio IA ; chacune peut être retirée avant l’envoi.
 
-**Serveur distant :** les profils SSH stockent les métadonnées et le chemin de clé, jamais le contenu des clés ou des mots de passe. Le test SSH utilise OpenSSH en mode non interactif; la connexion interactive s’ouvre dans une console externe. Studio IA ne fournit pas de daemon serveur distant : le bouton de préparation exécute, après confirmation, `npx rea-agents setup` sur l’hôte pour configurer le client choisi. Le téléchargement libre HTTPS enregistre le fichier localement sans l’exécuter.
+### Supabase (expérimental)
 
-REA nécessite Node.js 22.23.4+, 24.22.1+ ou 26.12.1+ selon sa documentation officielle. Lancer **Paramètres → Intégration Rea** pour vérifier Node.js et démarrer le setup dans le projet courant.
+La configuration Supabase est locale à l’application. L’authentification par e-mail et mot de passe est disponible. La synchronisation des conversations est **unidirectionnelle, de Studio IA vers Supabase** ; il ne s’agit pas d’une fusion bidirectionnelle ni d’un téléchargement des conversations cloud. Les images actuellement attachées à une conversation peuvent être téléversées manuellement. Il n’y a pas de synchronisation des projets ou fichiers, des paramètres cloud, ni de mises à jour en temps réel. L’utilisateur doit appliquer la migration fournie à son projet Supabase avant d’utiliser les fonctions cloud. Ne placez pas d’identifiants personnels, de clés secrètes ou de configuration utilisateur dans le code source et ne les partagez pas.
 
-## Compilation
+### Diagnostics des serveurs de langage
 
-Depuis ce dossier avec Rust stable et la cible Windows MSVC :
+Des diagnostics de base sont disponibles pour Rust, Python, JavaScript, TypeScript et Go. Studio IA tente de démarrer `rust-analyzer`, `pyright-langserver`, `typescript-language-server` ou `gopls` pour le fichier correspondant. Ces serveurs ne sont **pas fournis avec l’application** : installez-les et configurez-les séparément pour qu’ils soient disponibles dans `PATH`. Si un serveur est absent, l’édition reste possible. L’intégration n’offre pas de complétion visible, d’actions de code, de surlignage des plages diagnostiquées ni de configuration propre à chaque serveur. Les autres langages, dont PowerShell, ne sont pas pris en charge.
+
+### Hôtes distants et REA
+
+Les profils SSH stockent les métadonnées et le chemin de clé, jamais le contenu des clés ou des mots de passe. Le test SSH utilise OpenSSH en mode non interactif ; la connexion interactive s’ouvre dans une console externe. Studio IA ne fournit pas de daemon serveur distant. Après confirmation, la préparation distante exécute `npx rea-agents setup` sur l’hôte pour le client choisi. Le téléchargement HTTPS explicite enregistre un fichier localement sans l’exécuter.
+
+REA nécessite Node.js 22.23.4+, 24.22.1+ ou 26.12.1+ selon sa documentation officielle. Utiliser **Paramètres → Intégration Rea** pour vérifier Node.js et lancer le setup dans le projet courant.
+
+## Compilation et releases
+
+Pour compiler et tester sous Windows avec Rust stable et la cible Windows MSVC :
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
@@ -54,18 +146,14 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 
 L’exécutable est `target\x86_64-pc-windows-msvc\release\studio-ia.exe`.
 
-Pour générer un installateur, installer [Inno Setup 6](https://jrsoftware.org/isinfo.php), puis lancer :
+Pour générer un installateur Windows, installer [Inno Setup 6](https://jrsoftware.org/isinfo.php), puis lancer :
 
 ```powershell
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss
 ```
 
-Le résultat est `dist\Studio-IA-Setup.exe`. Les releases GitHub automatisent le build et l’installateur lors de la publication d’un tag `v*`, par exemple `git tag v0.2.0; git push origin v0.2.0`.
+L’installateur est créé dans `dist\Studio-IA-Setup.exe`. Un tag de release (`v*`) publie l’exécutable et l’installateur Windows x64, une archive Linux x86_64 ainsi que des archives macOS Intel x64 et Apple Silicon ARM64 sur la [GitHub Release](https://github.com/7cf7231322/iastudio/releases). Les tests automatisés sont exécutés uniquement sous Windows ; Linux et macOS sont compilés sans exécuter les tests.
 
-## Site GitHub Pages
+## GitHub Pages
 
-Le site statique de présentation et son guide se trouvent dans `site/`. Il n’embarque pas de JavaScript et reste séparé de l’application native. Dans les paramètres GitHub du dépôt, choisir **Settings → Pages → Build and deployment → GitHub Actions**. Le workflow publie automatiquement les changements de `site/` poussés sur `main` ou `master`; il peut aussi être lancé depuis **Actions → Deploy GitHub Pages → Run workflow**. L’adresse sera `https://<propriétaire>.github.io/<dépôt>/`.
-
-Le symbole du Studio est généré avec imagegen. Prompt utilisé :
-
-> Create a single original application logo mark for Studio IA, a native collaborative coding studio. No typography or letters. Square transparent canvas. Three broad interlocking diagonal ribbon shapes converge into a compact, simple three-point symbol, expressing different agents meeting to solve a problem together. Flat vector-style geometry, clean silhouette, mint green with a restrained cool blue accent and dark negative space. Center it with generous transparent padding. Designed to be identifiable at 20 pixels in a dark Windows app. No mockup, no shadows, no gradients, no stock AI motifs. This is a new brand symbol, unrelated to the screenshot's app logo.
+Le site vitrine statique et son guide se trouvent dans `site/` ; ils proposent l’anglais et le français sans JavaScript. Dans les paramètres GitHub du dépôt, choisir **Settings → Pages → Build and deployment → GitHub Actions**. Le workflow Pages publie les changements de `site/` poussés sur `main` ou `master` et peut également être lancé depuis **Actions → Deploy GitHub Pages → Run workflow**. L’adresse est `https://<propriétaire>.github.io/<dépôt>/`.
