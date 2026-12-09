@@ -71,7 +71,7 @@ To create a Windows installer, install [Inno Setup 6](https://jrsoftware.org/isi
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss
 ```
 
-The installer is written to `dist\Studio-IA-Setup.exe`. A release tag (`v*`) publishes the Windows x64 executable and installer, a Linux x86_64 archive, and macOS Intel x64 and Apple Silicon ARM64 archives to the [GitHub Release](https://github.com/7cf7231322/iastudio/releases). Automated tests run on Windows only; Linux and macOS builds are compiled without running tests.
+The installer is written to `dist\Studio-IA-Setup.exe`. A release tag (`v*`) publishes the Windows x64 setup installer, a standalone portable executable and ZIP, a Linux x86_64 archive, and macOS Intel x64 and Apple Silicon ARM64 archives to the [GitHub Release](https://github.com/7cf7231322/iastudio/releases). Automated tests run on Windows only; Linux and macOS builds are compiled without running tests.
 
 ## GitHub Pages
 
@@ -152,7 +152,7 @@ Pour générer un installateur Windows, installer [Inno Setup 6](https://jrsoftw
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss
 ```
 
-L’installateur est créé dans `dist\Studio-IA-Setup.exe`. Un tag de release (`v*`) publie l’exécutable et l’installateur Windows x64, une archive Linux x86_64 ainsi que des archives macOS Intel x64 et Apple Silicon ARM64 sur la [GitHub Release](https://github.com/7cf7231322/iastudio/releases). Les tests automatisés sont exécutés uniquement sous Windows ; Linux et macOS sont compilés sans exécuter les tests.
+L’installateur est créé dans `dist\Studio-IA-Setup.exe`. Un tag de release (`v*`) publie l’installateur Windows x64, un exécutable autonome et son ZIP portable, une archive Linux x86_64 ainsi que des archives macOS Intel x64 et Apple Silicon ARM64 sur la [GitHub Release](https://github.com/7cf7231322/iastudio/releases). Les tests automatisés sont exécutés uniquement sous Windows ; Linux et macOS sont compilés sans exécuter les tests.
 
 ## GitHub Pages
 

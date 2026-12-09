@@ -40,6 +40,7 @@ jobs:
           New-Item -ItemType Directory -Force dist/release-assets | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/studio-ia.exe dist/release-assets/studio-ia-windows-x64.exe
           Copy-Item dist/Studio-IA-Setup.exe dist/release-assets/studio-ia-windows-x64-setup.exe
+          Compress-Archive -Path dist/release-assets/studio-ia-windows-x64.exe -DestinationPath dist/release-assets/studio-ia-windows-x64-portable.zip
       - name: Upload Windows assets
         if: startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@v4

@@ -9,7 +9,7 @@
 - Increased the project copy limit to 1 GiB; the 30,000-file and preview limits are unchanged.
 - Experimental Supabase email/password sign-up and sign-in, one-way conversation upload (manual or opt-in for new conversations), and manual upload of attached PNGs to a private Storage bucket.
 - A Supabase SQL migration with initial tables, per-user RLS policies, and a private attachments bucket. Apply and verify this migration in the target Supabase project before using cloud features.
-- Release builds for Windows x64, Linux x86_64, macOS Intel x64, and Apple Silicon ARM64. The Windows installer is retained. Automated tests run on Windows only; Linux and macOS are built without tests.
+- Release builds for Windows x64, Linux x86_64, macOS Intel x64, and Apple Silicon ARM64. Windows includes a setup installer, a standalone portable executable, and a portable ZIP. Automated tests run on Windows only; Linux and macOS are built without tests.
 - English-first, French-second README and website documentation.
 - Updated the GitHub Wiki home page to match the current project and Supabase status.
 
@@ -36,7 +36,7 @@
 - Limite de copie du projet portée à 1 Gio ; le plafond de 30 000 fichiers et les limites d’aperçu restent inchangés.
 - Authentification Supabase expérimentale par e-mail/mot de passe, envoi unidirectionnel des conversations (manuel ou opt-in pour les nouvelles conversations) et téléversement manuel des PNG attachés vers un bucket Storage privé.
 - Migration SQL Supabase avec tables initiales, policies RLS par utilisateur et bucket privé pour les pièces jointes. Appliquer et vérifier cette migration dans le projet Supabase cible avant d’utiliser les fonctions cloud.
-- Builds de release pour Windows x64, Linux x86_64, macOS Intel x64 et Apple Silicon ARM64. L’installateur Windows est conservé. Les tests automatisés s’exécutent uniquement sous Windows ; Linux et macOS sont compilés sans tests.
+- Builds de release pour Windows x64, Linux x86_64, macOS Intel x64 et Apple Silicon ARM64. Windows fournit un installateur, un exécutable portable et son ZIP. Les tests automatisés s’exécutent uniquement sous Windows ; Linux et macOS sont compilés sans tests.
 - README et documentation du site en anglais d’abord, puis en français.
 - Page d’accueil de la Wiki GitHub mise à jour pour refléter l’état réel du projet et de Supabase.
 

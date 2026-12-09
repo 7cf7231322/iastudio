@@ -125,7 +125,7 @@ cargo test --locked --target x86_64-pc-windows-msvc
 cargo build --locked --release --target x86_64-pc-windows-msvc</code></pre>
             <p>The executable is generated at <code>target\x86_64-pc-windows-msvc\release\studio-ia.exe</code>. To create the Windows installer, install Inno Setup 6 and run:</p>
             <pre><code>&amp; "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss</code></pre>
-            <p>Release tags publish builds for Windows x64, Linux x86_64, macOS Intel x64, and macOS Apple Silicon ARM64. Automated tests run on Windows only; Linux and macOS are compiled without running tests.</p>
+            <p>Release tags publish a Windows x64 setup installer, a standalone executable and portable ZIP, a Linux x86_64 archive, and macOS Intel x64 and Apple Silicon ARM64 archives. Automated tests run on Windows only; Linux and macOS are compiled without running tests.</p>
           </section>
           <a class="back-link" href="index.html#english">← Back to the home page</a>
         </article>
@@ -230,7 +230,7 @@ cargo test --locked --target x86_64-pc-windows-msvc
 cargo build --locked --release --target x86_64-pc-windows-msvc</code></pre>
             <p>L’exécutable est généré dans <code>target\x86_64-pc-windows-msvc\release\studio-ia.exe</code>. Pour créer l’installateur Windows, installez Inno Setup 6 puis lancez :</p>
             <pre><code>&amp; "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss</code></pre>
-            <p>Les tags de release publient des builds Windows x64, Linux x86_64, macOS Intel x64 et macOS Apple Silicon ARM64. Les tests automatisés sont exécutés uniquement sous Windows ; Linux et macOS sont compilés sans exécuter les tests.</p>
+            <p>Les tags de release publient un installateur Windows x64, un exécutable autonome et son ZIP portable, une archive Linux x86_64 et des archives macOS Intel x64 et Apple Silicon ARM64. Les tests automatisés sont exécutés uniquement sous Windows ; Linux et macOS sont compilés sans exécuter les tests.</p>
           </section>
           <a class="back-link" href="index.html#francais">← Retour à l’accueil</a>
         </article>
