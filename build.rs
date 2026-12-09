@@ -12,13 +12,14 @@ fn main() {
 
     let url = build_value("SUPABASE_URL");
     let key = build_value("SUPABASE_ANON_KEY");
-    let is_release = match env::var("GITHUB_REF") {
+    let is_release_build = env::var("PROFILE").as_deref() == Ok("release");
+    let is_release_tag = match env::var("GITHUB_REF") {
         Ok(reference) => reference.starts_with("refs/tags/"),
         Err(env::VarError::NotPresent) => false,
         Err(env::VarError::NotUnicode(_)) => panic!("GITHUB_REF must be UTF-8."),
     };
 
-    if is_release && (url.is_empty() || key.is_empty()) {
+    if is_release_build && is_release_tag && (url.is_empty() || key.is_empty()) {
         panic!("Tagged release builds require SUPABASE_URL and SUPABASE_ANON_KEY.");
     }
     if url.is_empty() != key.is_empty() {
