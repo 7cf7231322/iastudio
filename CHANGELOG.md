@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5
+## 0.1.6
 
 ### Added
 
@@ -14,6 +14,8 @@
 - Updated the GitHub Wiki home page to match the current project and Supabase status.
 - Windows updates can install the setup package or replace a portable executable after SHA-256 verification; Linux and macOS updates remain guided downloads.
 - Release builds embed the Supabase URL and only an anon/publishable client key, obfuscated in the executable and supplied through GitHub Actions secrets.
+- Windows executables and the setup installer now include the Studio IA application icon.
+- Antigravity CLI responses are read in print mode using the current stream JSON result format.
 
 ### Limitations
 
@@ -29,7 +31,7 @@
 
 ## Français
 
-### 0.1.5
+### 0.1.6
 
 #### Ajouté
 
@@ -43,6 +45,8 @@
 - Page d’accueil de la Wiki GitHub mise à jour pour refléter l’état réel du projet et de Supabase.
 - Mise à jour Windows avec installation du setup ou remplacement du binaire portable après vérification SHA-256 ; le téléchargement Linux/macOS reste guidé.
 - Les builds de release intègrent l’URL Supabase et uniquement une clé cliente anon/publishable, obfusquées dans l’exécutable et fournies par les secrets GitHub Actions.
+- L’exécutable Windows et l’installateur affichent maintenant l’icône de Studio IA.
+- Les réponses d’Antigravity CLI utilisent le mode print et son format JSON en flux actuel.
 
 #### Limites
 

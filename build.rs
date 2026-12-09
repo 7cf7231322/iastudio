@@ -6,9 +6,21 @@ use std::{env, fs, path::PathBuf};
 const MASK: u8 = 0xA7;
 
 fn main() {
+    println!("cargo:rerun-if-changed=assets/Studio-IA.ico");
     println!("cargo:rerun-if-env-changed=SUPABASE_URL");
     println!("cargo:rerun-if-env-changed=SUPABASE_ANON_KEY");
     println!("cargo:rerun-if-env-changed=GITHUB_REF");
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let mut resources = winres::WindowsResource::new();
+        resources
+            .set_icon("assets/Studio-IA.ico")
+            .set("FileDescription", "Studio IA")
+            .set("ProductName", "Studio IA");
+        resources
+            .compile()
+            .expect("Could not embed the Studio IA Windows icon.");
+    }
 
     let url = build_value("SUPABASE_URL");
     let key = build_value("SUPABASE_ANON_KEY");

@@ -1,6 +1,6 @@
 #define AppName "Studio IA"
 #ifndef AppVersion
-  #define AppVersion "0.1.3"
+  #define AppVersion "0.1.6"
 #endif
 
 [Setup]
@@ -18,6 +18,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\studio-ia.exe
+SetupIconFile=..\assets\Studio-IA.ico
 
 [Tasks]
 Name: "desktopicon"; Description: "Créer une icône sur le Bureau"; GroupDescription: "Options supplémentaires :"

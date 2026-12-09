@@ -267,6 +267,7 @@ fn call(
         }
         Provider::Gemini => {
             command.args([
+                "--print=",
                 "--mode",
                 "plan",
                 "--input-format",
@@ -528,11 +529,18 @@ fn parse_response(provider: Provider, output: &str) -> Result<Answer, String> {
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         {
             if provider == Provider::Gemini && event["event"] == "result" {
-                text = event["result"]["response"]
+                let result = &event["result"];
+                text = result
                     .as_str()
+                    .or_else(|| result["response"].as_str())
+                    .or_else(|| event["response"].as_str())
                     .unwrap_or_default()
-                    .into();
-                usage = event["result"]["usage"].clone();
+                    .to_owned();
+                usage = event
+                    .get("usage")
+                    .or_else(|| result.get("usage"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
             }
             if provider == Provider::Codex {
                 if event["type"] == "item.completed"
@@ -1060,6 +1068,13 @@ mod tests {
             "{\"event\":\"result\",\"result\":{\"response\":\"Analyse\",\"usage\":{\"input_tokens\":8,\"output_tokens\":2}}}").unwrap();
         assert_eq!(gemini.text, "Analyse");
         assert_eq!(gemini.usage, "8 entrée · 2 sortie");
+        let antigravity = parse_response(
+            Provider::Gemini,
+            "{\"event\":\"result\",\"result\":\"Réponse Antigravity\",\"usage\":{\"input_tokens\":10,\"output_tokens\":3}}",
+        )
+        .unwrap();
+        assert_eq!(antigravity.text, "Réponse Antigravity");
+        assert_eq!(antigravity.usage, "10 entrée · 3 sortie");
     }
 
     #[test]
