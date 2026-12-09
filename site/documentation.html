@@ -1,121 +1,247 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111312">
-  <meta name="description" content="Documentation de Studio IA : installation, connexions aux CLI, aperçu Diff, historique local et accès SSH/REA.">
+  <meta name="description" content="Studio IA documentation: installation, CLI connections, Diff review, local history, Supabase, and remote hosts.">
   <title>Documentation — Studio IA</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="index.html" aria-label="Studio IA, accueil">
+    <a class="brand" href="index.html" aria-label="Studio IA home">
       <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true">
         <path d="M7 10 20 3l13 7v15l-13 8L7 25z" fill="none" stroke="currentColor" stroke-width="2"/>
         <path d="m12 13 8-5 8 5-8 5zm0 10 8-5 8 5-8 5z" fill="currentColor"/>
       </svg>
       <span>Studio <b>IA</b></span>
     </a>
-    <nav aria-label="Navigation principale">
-      <a href="index.html">Accueil</a>
-      <a class="nav-current" href="documentation.html" aria-current="page">Documentation</a>
-      <a class="nav-cta" href="https://rea.tools/get-started/" rel="noreferrer">Site officiel de REA <span aria-hidden="true">↗</span></a>
+    <nav aria-label="Main navigation">
+      <a href="index.html#english">Home</a>
+      <a class="nav-current" href="#en-documentation" aria-current="page">Documentation</a>
+      <a class="language-link" href="#english" lang="en" aria-label="Read the English version">EN</a>
+      <a class="language-link" href="#francais" lang="fr" aria-label="Lire la version française">FR</a>
+      <a class="nav-cta" href="https://rea.tools/get-started/" rel="noreferrer">REA website <span aria-hidden="true">↗</span></a>
     </nav>
   </header>
 
-  <main class="docs-layout">
-    <aside class="docs-nav">
-      <p class="eyebrow">Guide</p>
-      <a href="#presentation">Présentation</a>
-      <a href="#installation">Installation et lancement</a>
-      <a href="#connexions">Fournisseurs et modèles</a>
-      <a href="#diff">Examiner un Diff</a>
-      <a href="#historique">Conversations et sessions</a>
-      <a href="#distant">Hôtes distants et REA</a>
-      <a href="#donnees">Données et sécurité</a>
-      <a href="#developpement">Compiler depuis les sources</a>
-    </aside>
+  <main>
+    <div class="language-page" id="english" lang="en">
+      <div class="docs-layout">
+        <aside class="docs-nav" aria-label="English guide contents">
+          <p class="eyebrow">Guide · English</p>
+          <a href="#en-overview">Overview</a>
+          <a href="#en-install">Install and launch</a>
+          <a href="#en-connections">Providers and models</a>
+          <a href="#en-diff">Review a Diff</a>
+          <a href="#en-history">Conversations and sessions</a>
+          <a href="#en-lsp">Language diagnostics</a>
+          <a href="#en-supabase">Supabase</a>
+          <a href="#en-remote">Remote hosts and REA</a>
+          <a href="#en-data">Data and security</a>
+          <a href="#en-build">Build and supported platforms</a>
+        </aside>
 
-    <article class="docs-content">
-      <p class="eyebrow">Documentation · Studio IA</p>
-      <h1>Utiliser Studio IA</h1>
-      <p class="docs-intro">Studio IA est une application de bureau Windows écrite en Rust avec eframe / egui. Son interface est native et n’embarque pas de frontend Web. Les fournisseurs sont utilisés à travers les CLI que vous avez installées et configurées.</p>
+        <article class="docs-content" id="en-documentation">
+          <p class="eyebrow">Documentation · Studio IA</p>
+          <h1>Using Studio IA</h1>
+          <p class="docs-intro">Studio IA is a native Rust desktop application built with eframe / egui; it does not embed a web frontend. Providers are accessed through the CLIs you install and configure.</p>
 
-      <section id="presentation">
-        <h2>Présentation</h2>
-        <p>Ouvrez un dossier de projet pour utiliser l’explorateur, l’éditeur à onglets et le panneau de chat. Les tâches peuvent être envoyées à un coordinateur et, si vous le souhaitez, à des spécialistes activés dans les paramètres.</p>
-        <ul>
-          <li>Choix du fournisseur, du modèle et du niveau d’effort.</li>
-          <li>File de tâches et suivi des sous-tâches.</li>
-          <li>Aperçu des changements avant application.</li>
-          <li>Historique local avec export Markdown et JSON.</li>
-        </ul>
-      </section>
+          <section id="en-overview">
+            <h2>Overview</h2>
+            <p>Open a project folder to use the explorer, tabbed editor, and chat panel. Tasks can be sent to a coordinator and, optionally, specialists enabled in settings.</p>
+            <ul>
+              <li>Choose a provider, model, and effort level.</li>
+              <li>Queue tasks and track subtasks.</li>
+              <li>Review proposed changes before applying them.</li>
+              <li>Keep local conversation history and export it as Markdown or JSON.</li>
+            </ul>
+            <p>Studio IA is a desktop application, not a VS Code extension host. The separate extension in this repository is for use in VS Code and Cursor; it is not hosted inside Studio IA.</p>
+          </section>
 
-      <section id="installation">
-        <h2>Installation et lancement</h2>
-        <p>Téléchargez la version Windows dans les <a href="https://github.com/7cf7231322/iastudio/releases">Releases GitHub</a> ou compilez depuis les sources en suivant la section <a href="#developpement">Compiler depuis les sources</a>.</p>
-        <p>Au premier lancement, ouvrez un dossier de projet, puis configurez au moins une CLI depuis le panneau <strong>Connexions</strong>.</p>
-      </section>
+          <section id="en-install">
+            <h2>Install and launch</h2>
+            <p>Download a build from <a href="https://github.com/7cf7231322/iastudio/releases">GitHub Releases</a>, or build from source using the <a href="#en-build">build instructions</a>. Release builds are available for Windows x64, Linux x86_64, macOS Intel x64, and macOS Apple Silicon ARM64.</p>
+            <p>At first launch, open a project folder and configure at least one CLI in the <strong>Connections</strong> panel.</p>
+          </section>
 
-      <section id="connexions">
-        <h2>Fournisseurs et modèles</h2>
-        <p>Dans <strong>Connexions</strong>, choisissez ou détectez l’exécutable CLI installé. La connexion à un compte fournisseur s’effectue dans la CLI concernée; Studio IA ne demande pas les mots de passe de ces comptes.</p>
-        <p>Les modèles ne sont pas préinstallés. Les catalogues disponibles dépendent des CLI et des identifiants configurés. Studio IA mémorise le modèle sélectionné pour chaque fournisseur dans les paramètres locaux.</p>
-        <div class="note"><strong>À retenir</strong><span>Une sélection de modèle dans l’interface ne remplace pas l’installation de sa CLI ni l’authentification auprès du fournisseur.</span></div>
-      </section>
+          <section id="en-connections">
+            <h2>Providers and models</h2>
+            <p>In <strong>Connections</strong>, choose or detect an installed CLI executable. Sign in through the relevant CLI; Studio IA does not ask for those account passwords.</p>
+            <p>Models are not bundled. Available catalogs depend on the configured CLIs and credentials. Studio IA remembers the selected model for each provider in local settings.</p>
+            <div class="note"><strong>Remember</strong><span>Selecting a model in the interface does not install its CLI or sign you in with the provider.</span></div>
+          </section>
 
-      <section id="diff">
-        <h2>Examiner un Diff</h2>
-        <p>Lorsque l’écriture est autorisée, l’agent travaille sur une copie temporaire du projet. Le dossier d’origine reste inchangé pendant la génération de la proposition.</p>
-        <ol>
-          <li>Consultez la liste des fichiers ajoutés, modifiés ou supprimés.</li>
-          <li>Sélectionnez un fichier pour examiner son Diff.</li>
-          <li>Appliquez ou rejetez ce fichier, ou traitez toutes les modifications.</li>
-        </ol>
-        <p>Les modifications restantes restent en attente. L’application vérifie que les fichiers concernés n’ont pas changé depuis la création de l’aperçu et refuse les changements binaires. Avant d’appliquer, enregistrez les fichiers concernés ouverts dans l’éditeur.</p>
-        <div class="note"><strong>Limites</strong><span>Copie du projet : 512 Mio et 30 000 fichiers. Aperçu : 32 Mio au total et 8 Mio par fichier. Les dossiers .git, target, node_modules, .venv et venv sont exclus.</span></div>
-      </section>
+          <section id="en-diff">
+            <h2>Review a Diff</h2>
+            <p>When writing is enabled, the agent works on a temporary copy of the project. The original folder remains unchanged while the proposal is generated.</p>
+            <ol>
+              <li>Review the list of added, modified, and deleted files.</li>
+              <li>Select a file to inspect its Diff.</li>
+              <li>Apply or reject that file, or process all proposed changes.</li>
+            </ol>
+            <p>Unresolved changes remain pending. Before applying, Studio IA checks that affected files have not changed since the preview was created and rejects binary changes. Save affected files open in the editor before applying.</p>
+            <div class="note"><strong>Limits</strong><span>Project copy: 1 GiB and 30,000 files. Preview: 32 MiB total and 8 MiB per file. The .git, target, node_modules, .venv, and venv directories are excluded.</span></div>
+          </section>
 
-      <section id="historique">
-        <h2>Conversations et sessions</h2>
-        <p>L’historique Studio IA est conservé sur la machine dans <code>%LOCALAPPDATA%\Studio IA\conversations.json</code>. Utilisez le panneau <strong>Historique</strong> pour rouvrir une conversation ou exporter la conversation active au format Markdown ou JSON. Les réponses asynchrones sont rattachées à la conversation qui a lancé la tâche.</p>
-        <p>Le panneau <strong>Sessions</strong> permet aussi d’importer des historiques pris en charge ou de rechercher les sessions locales de Codex, Claude Code et Antigravity CLI. Une session jointe sert de contexte au prochain message; ses anciennes commandes ne sont pas exécutées.</p>
-        <p>La lecture des bases Antigravity nécessite Node.js 22.13 ou supérieur. Les formats texte, JSON et JSONL sont limités à 16 Mio par fichier importé.</p>
-      </section>
+          <section id="en-history">
+            <h2>Conversations and sessions</h2>
+            <p>The History panel stores Studio IA conversations locally. Use it to reopen a conversation or export the active one as Markdown or JSON. Asynchronous task responses remain attached to the conversation that started them.</p>
+            <p>The Sessions panel can search recent local sessions from Codex, Claude Code, and Antigravity CLI, and import supported histories. An attached session provides context to the next message; its old commands are not run. Reading Antigravity databases requires Node.js 22.13 or later. Text, JSON, and JSONL imports are limited to 16 MiB per file.</p>
+            <p>Press <strong>Ctrl+V</strong> to add clipboard images to a message. The images are stored locally; you can remove each attached image before sending.</p>
+          </section>
 
-      <section id="distant">
-        <h2>Hôtes distants et REA</h2>
-        <p>Les profils distants utilisent OpenSSH. Le test de connexion est non interactif; une connexion interactive s’ouvre dans une console externe. Les profils enregistrent les métadonnées et le chemin de la clé, pas le contenu des clés ou des mots de passe.</p>
-        <p>Studio IA ne fournit pas de daemon Studio IA à installer sur l’hôte. Après confirmation, l’action d’installation distante exécute la procédure REA prévue pour le client choisi. REA nécessite une version de Node.js prise en charge : consultez les <a href="https://rea.tools/get-started/" rel="noreferrer">prérequis officiels de REA</a> avant l’installation.</p>
-      </section>
+          <section id="en-lsp">
+            <h2>Language server diagnostics</h2>
+            <p>Basic LSP diagnostics are supported for Rust, Python, JavaScript, TypeScript, and Go. Studio IA attempts to start `rust-analyzer`, `pyright-langserver`, `typescript-language-server`, or `gopls` for the relevant file.</p>
+            <p>These language servers are not bundled with Studio IA; install them separately and make them available in `PATH`. Editing still works if a server is missing. This integration does not provide visible completion, code actions, diagnostic range highlighting, or per-server configuration. Other languages, including PowerShell, are not supported.</p>
+          </section>
 
-      <section id="donnees">
-        <h2>Données et sécurité</h2>
-        <p>Les paramètres et l’historique sont stockés localement sous le dossier Studio IA de <code>%LOCALAPPDATA%</code>. Les secrets ne doivent pas être placés dans les profils d’hôtes. Les opérations d’écriture sur le projet nécessitent une autorisation explicite, puis une confirmation dans l’aperçu Diff.</p>
-        <p>Le téléchargement HTTPS explicite enregistre un fichier sans l’exécuter. Vérifiez la provenance et le contenu de tout outil téléchargé avant de l’utiliser.</p>
-      </section>
+          <section id="en-supabase">
+            <h2>Supabase (experimental)</h2>
+            <p>Supabase configuration is stored locally. Email/password authentication is available. Conversation synchronization is one-way, from Studio IA to Supabase; it does not download cloud conversations or merge changes back into the app. You can manually upload images currently attached to a conversation.</p>
+            <p>Project files are not synchronized. Cloud settings and realtime updates are not implemented. Before using these cloud features, the user must apply the provided migration to their Supabase project. Do not put personal credentials, secret keys, or user-specific configuration in source files or share them.</p>
+          </section>
 
-      <section id="developpement">
-        <h2>Compiler depuis les sources</h2>
-        <p>Installez Rust stable, la cible Windows MSVC et les outils de compilation Visual C++. Depuis le dossier du projet :</p>
-        <pre><code>rustup target add x86_64-pc-windows-msvc
+          <section id="en-remote">
+            <h2>Remote hosts and REA</h2>
+            <p>Remote profiles use OpenSSH. Connection tests are non-interactive; an interactive connection opens in an external terminal. Profiles store metadata and a key-file path, not key contents or passwords.</p>
+            <p>Studio IA does not provide a Studio IA daemon to install on the host. After confirmation, remote setup runs the REA setup procedure for the selected client. REA requires a supported Node.js version; check the <a href="https://rea.tools/get-started/" rel="noreferrer">official REA requirements</a> before installation.</p>
+          </section>
+
+          <section id="en-data">
+            <h2>Data and security</h2>
+            <p>Settings and conversation history are stored locally. Do not put secrets in remote host profiles. Writing to a project requires explicit permission followed by confirmation in the Diff preview.</p>
+            <p>An explicit HTTPS download saves a file without executing it. Verify the source and contents of any downloaded tool before use.</p>
+          </section>
+
+          <section id="en-build">
+            <h2>Build and supported platforms</h2>
+            <p>Install stable Rust, the Windows MSVC target, and Visual C++ build tools. On Windows, from the project directory:</p>
+            <pre><code>rustup target add x86_64-pc-windows-msvc
 cargo fmt --all -- --check
 cargo test --locked --target x86_64-pc-windows-msvc
 cargo build --locked --release --target x86_64-pc-windows-msvc</code></pre>
-        <p>L’exécutable est généré dans <code>target\x86_64-pc-windows-msvc\release\studio-ia.exe</code>. Pour produire l’installateur Windows, installez Inno Setup 6 puis lancez :</p>
-        <pre><code>&amp; "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss</code></pre>
-        <p>Le workflow Windows du dépôt exécute les tests et publie les artefacts lors d’un tag de version.</p>
-      </section>
-      <a class="back-link" href="index.html">← Retour à l’accueil</a>
-    </article>
+            <p>The executable is generated at <code>target\x86_64-pc-windows-msvc\release\studio-ia.exe</code>. To create the Windows installer, install Inno Setup 6 and run:</p>
+            <pre><code>&amp; "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss</code></pre>
+            <p>Release tags publish builds for Windows x64, Linux x86_64, macOS Intel x64, and macOS Apple Silicon ARM64. Automated tests run on Windows only; Linux and macOS are compiled without running tests.</p>
+          </section>
+          <a class="back-link" href="index.html#english">← Back to the home page</a>
+        </article>
+      </div>
+    </div>
+
+    <div class="language-page" id="francais" lang="fr">
+      <div class="docs-layout">
+        <aside class="docs-nav" aria-label="Sommaire du guide français">
+          <p class="eyebrow">Guide · Français</p>
+          <a href="#fr-presentation">Présentation</a>
+          <a href="#fr-installation">Installation et lancement</a>
+          <a href="#fr-connexions">Fournisseurs et modèles</a>
+          <a href="#fr-diff">Examiner un Diff</a>
+          <a href="#fr-historique">Conversations et sessions</a>
+          <a href="#fr-lsp">Diagnostics de langage</a>
+          <a href="#fr-supabase">Supabase</a>
+          <a href="#fr-distant">Hôtes distants et REA</a>
+          <a href="#fr-donnees">Données et sécurité</a>
+          <a href="#fr-compilation">Compilation et plateformes</a>
+        </aside>
+
+        <article class="docs-content" id="fr-documentation">
+          <p class="eyebrow">Documentation · Studio IA</p>
+          <h1>Utiliser Studio IA</h1>
+          <p class="docs-intro">Studio IA est une application de bureau native écrite en Rust avec eframe / egui, sans frontend Web embarqué. Les fournisseurs sont utilisés à travers les CLI que vous installez et configurez.</p>
+
+          <section id="fr-presentation">
+            <h2>Présentation</h2>
+            <p>Ouvrez un dossier de projet pour utiliser l’explorateur, l’éditeur à onglets et le panneau de chat. Les tâches peuvent être envoyées à un coordinateur et, si vous le souhaitez, à des spécialistes activés dans les paramètres.</p>
+            <ul>
+              <li>Choix du fournisseur, du modèle et du niveau d’effort.</li>
+              <li>File de tâches et suivi des sous-tâches.</li>
+              <li>Aperçu des changements avant application.</li>
+              <li>Historique local avec export Markdown et JSON.</li>
+            </ul>
+            <p>Studio IA est une application de bureau, pas un hôte d’extensions VS Code. L’extension séparée de ce dépôt s’utilise dans VS Code et Cursor ; elle n’est pas hébergée dans Studio IA.</p>
+          </section>
+
+          <section id="fr-installation">
+            <h2>Installation et lancement</h2>
+            <p>Téléchargez une version dans les <a href="https://github.com/7cf7231322/iastudio/releases">Releases GitHub</a> ou compilez depuis les sources en suivant les <a href="#fr-compilation">instructions de compilation</a>. Les builds de release ciblent Windows x64, Linux x86_64, macOS Intel x64 et macOS Apple Silicon ARM64.</p>
+            <p>Au premier lancement, ouvrez un dossier de projet, puis configurez au moins une CLI depuis le panneau <strong>Connexions</strong>.</p>
+          </section>
+
+          <section id="fr-connexions">
+            <h2>Fournisseurs et modèles</h2>
+            <p>Dans <strong>Connexions</strong>, choisissez ou détectez l’exécutable CLI installé. Connectez-vous depuis la CLI concernée ; Studio IA ne demande pas les mots de passe des comptes fournisseurs.</p>
+            <p>Les modèles ne sont pas préinstallés. Les catalogues disponibles dépendent des CLI et des identifiants configurés. Studio IA mémorise le modèle sélectionné par fournisseur dans les paramètres locaux.</p>
+            <div class="note"><strong>À retenir</strong><span>Choisir un modèle dans l’interface n’installe pas sa CLI et ne vous connecte pas au fournisseur.</span></div>
+          </section>
+
+          <section id="fr-diff">
+            <h2>Examiner un Diff</h2>
+            <p>Lorsque l’écriture est autorisée, l’agent travaille sur une copie temporaire du projet. Le dossier d’origine reste inchangé pendant la génération de la proposition.</p>
+            <ol>
+              <li>Consultez la liste des fichiers ajoutés, modifiés ou supprimés.</li>
+              <li>Sélectionnez un fichier pour examiner son Diff.</li>
+              <li>Appliquez ou rejetez ce fichier, ou traitez toutes les modifications proposées.</li>
+            </ol>
+            <p>Les changements non traités restent en attente. Avant application, Studio IA vérifie que les fichiers concernés n’ont pas changé depuis la création de l’aperçu et refuse les changements binaires. Enregistrez avant l’application les fichiers concernés ouverts dans l’éditeur.</p>
+            <div class="note"><strong>Limites</strong><span>Copie du projet : 1 Gio et 30 000 fichiers. Aperçu : 32 Mio au total et 8 Mio par fichier. Les dossiers .git, target, node_modules, .venv et venv sont exclus.</span></div>
+          </section>
+
+          <section id="fr-historique">
+            <h2>Conversations et sessions</h2>
+            <p>Le panneau <strong>Historique</strong> conserve localement les conversations de Studio IA. Il permet de rouvrir une conversation ou d’exporter la conversation active au format Markdown ou JSON. Les réponses asynchrones restent liées à la conversation qui a lancé la tâche.</p>
+            <p>Le panneau <strong>Sessions</strong> peut rechercher les sessions locales récentes de Codex, Claude Code et Antigravity CLI, et importer des historiques pris en charge. Une session jointe sert de contexte au prochain message ; ses anciennes commandes ne sont pas exécutées. La lecture des bases Antigravity nécessite Node.js 22.13 ou supérieur. Les imports texte, JSON et JSONL sont limités à 16 Mio par fichier.</p>
+            <p><strong>Ctrl+V</strong> ajoute les images du presse-papiers à un message. Elles sont enregistrées localement ; chaque image jointe peut être retirée avant l’envoi.</p>
+          </section>
+
+          <section id="fr-lsp">
+            <h2>Diagnostics des serveurs de langage</h2>
+            <p>Les diagnostics LSP de base sont disponibles pour Rust, Python, JavaScript, TypeScript et Go. Studio IA tente de démarrer `rust-analyzer`, `pyright-langserver`, `typescript-language-server` ou `gopls` pour le fichier concerné.</p>
+            <p>Ces serveurs ne sont pas fournis avec Studio IA : installez-les séparément et rendez-les accessibles dans `PATH`. L’édition reste possible si un serveur manque. L’intégration n’offre pas de complétion visible, d’actions de code, de surlignage des plages diagnostiquées ni de configuration propre à chaque serveur. Les autres langages, dont PowerShell, ne sont pas pris en charge.</p>
+          </section>
+
+          <section id="fr-supabase">
+            <h2>Supabase (expérimental)</h2>
+            <p>La configuration Supabase est stockée localement. L’authentification par e-mail et mot de passe est disponible. La synchronisation des conversations est unidirectionnelle, de Studio IA vers Supabase ; les conversations cloud ne sont pas téléchargées ni fusionnées dans l’application. Les images actuellement attachées à une conversation peuvent être téléversées manuellement.</p>
+            <p>Les fichiers du projet ne sont pas synchronisés. Les réglages cloud et les mises à jour en temps réel ne sont pas implémentés. Avant d’utiliser les fonctions cloud, l’utilisateur doit appliquer la migration fournie à son projet Supabase. Ne placez pas d’identifiants personnels, de clés secrètes ou de configuration utilisateur dans le code source et ne les partagez pas.</p>
+          </section>
+
+          <section id="fr-distant">
+            <h2>Hôtes distants et REA</h2>
+            <p>Les profils distants utilisent OpenSSH. Le test de connexion est non interactif ; une connexion interactive s’ouvre dans une console externe. Les profils enregistrent les métadonnées et le chemin de la clé, pas le contenu des clés ou des mots de passe.</p>
+            <p>Studio IA ne fournit pas de daemon Studio IA à installer sur l’hôte. Après confirmation, la préparation distante exécute la procédure REA prévue pour le client choisi. REA nécessite une version de Node.js prise en charge : consultez les <a href="https://rea.tools/get-started/" rel="noreferrer">prérequis officiels de REA</a> avant l’installation.</p>
+          </section>
+
+          <section id="fr-donnees">
+            <h2>Données et sécurité</h2>
+            <p>Les paramètres et l’historique des conversations sont stockés localement. Ne placez pas de secrets dans les profils d’hôtes. Les opérations d’écriture sur le projet nécessitent une autorisation explicite, puis une confirmation dans l’aperçu Diff.</p>
+            <p>Le téléchargement HTTPS explicite enregistre un fichier sans l’exécuter. Vérifiez la provenance et le contenu de tout outil téléchargé avant de l’utiliser.</p>
+          </section>
+
+          <section id="fr-compilation">
+            <h2>Compilation et plateformes</h2>
+            <p>Installez Rust stable, la cible Windows MSVC et les outils de compilation Visual C++. Sous Windows, depuis le dossier du projet :</p>
+            <pre><code>rustup target add x86_64-pc-windows-msvc
+cargo fmt --all -- --check
+cargo test --locked --target x86_64-pc-windows-msvc
+cargo build --locked --release --target x86_64-pc-windows-msvc</code></pre>
+            <p>L’exécutable est généré dans <code>target\x86_64-pc-windows-msvc\release\studio-ia.exe</code>. Pour créer l’installateur Windows, installez Inno Setup 6 puis lancez :</p>
+            <pre><code>&amp; "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss</code></pre>
+            <p>Les tags de release publient des builds Windows x64, Linux x86_64, macOS Intel x64 et macOS Apple Silicon ARM64. Les tests automatisés sont exécutés uniquement sous Windows ; Linux et macOS sont compilés sans exécuter les tests.</p>
+          </section>
+          <a class="back-link" href="index.html#francais">← Retour à l’accueil</a>
+        </article>
+      </div>
+    </div>
   </main>
 
   <footer class="footer">
     <a class="brand" href="index.html"><span class="brand-mark small-mark" aria-hidden="true">S</span><span>Studio <b>IA</b></span></a>
-    <p>Application native Rust · Documentation en français</p>
-    <a href="https://rea.tools/get-started/" rel="noreferrer">Documentation REA <span aria-hidden="true">↗</span></a>
+    <p>Application native Rust · Documentation en anglais et en français</p>
+    <a href="index.html#english">Back to home <span aria-hidden="true">→</span></a>
   </footer>
 </body>
 </html>

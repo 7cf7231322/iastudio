@@ -5,6 +5,7 @@ mod conversation_history;
 mod engine;
 mod explorer;
 mod installer;
+mod lsp;
 mod models;
 mod optimizer;
 mod project_diff;
@@ -14,6 +15,7 @@ mod remote;
 mod sessions;
 mod settings;
 mod studio_builder;
+mod supabase;
 mod theme;
 mod title_bar;
 
@@ -21,6 +23,7 @@ use eframe::egui::{self, Color32, RichText};
 use engine::{Agent, Event, Integrations, Provider, Run, Step};
 use optimizer::Preset;
 use std::{
+    collections::HashMap,
     env, fs,
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -30,7 +33,7 @@ use std::{
         mpsc::{self, Receiver},
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const MUTED: Color32 = Color32::from_gray(175);
@@ -115,6 +118,11 @@ struct FilePreview {
     size: u64,
     offset: u64,
     jump: String,
+}
+
+struct PastedImage {
+    name: String,
+    path: PathBuf,
 }
 
 const PREVIEW_PAGE: u64 = 64 * 1024;
@@ -414,6 +422,7 @@ enum SettingsTab {
     Themes,
     Optimizer,
     AgentsSkills,
+    Supabase,
     Remote,
     Rea,
     Downloads,
@@ -425,12 +434,27 @@ enum RemoteAction {
 type ChatMessage = conversation_history::Message;
 
 type ModelResult = (Provider, PathBuf, Result<Vec<models::Model>, String>);
+type SupabaseAuthResult = (SupabaseAuthAction, Result<serde_json::Value, String>);
+
+#[derive(Clone, Copy)]
+enum SupabaseAuthAction {
+    SignIn,
+    SignUp,
+}
+
+struct SupabaseSession {
+    user_id: String,
+    access_token: String,
+}
 
 struct Studio {
     logo: Option<egui::TextureHandle>,
     project: PathBuf,
     tree: Vec<FileTree>,
     docs: Vec<Document>,
+    lsp_clients: HashMap<lsp::Language, lsp::LspClient>,
+    lsp_status: HashMap<lsp::Language, String>,
+    lsp_diagnostics: HashMap<String, Vec<lsp::Diagnostic>>,
     active: Option<usize>,
     file_history: Vec<PathBuf>,
     tree_generation: u64,
@@ -459,6 +483,7 @@ struct Studio {
     timeout: u64,
     integrations: Integrations,
     task: String,
+    pasted_images: Vec<PastedImage>,
     chat: Vec<ChatMessage>,
     conversations: Vec<conversation_history::Conversation>,
     active_conversation: String,
@@ -489,6 +514,17 @@ struct Studio {
     show_settings: bool,
     settings_tab: SettingsTab,
     settings_search: String,
+    supabase_status: String,
+    supabase_email: String,
+    supabase_password: String,
+    supabase_auth_status: String,
+    supabase_session: Option<SupabaseSession>,
+    supabase_auth_updates: Vec<Receiver<SupabaseAuthResult>>,
+    supabase_sync_status: String,
+    supabase_sync_enabled: bool,
+    supabase_sync_updates: Vec<Receiver<Result<(), String>>>,
+    supabase_upload_status: String,
+    supabase_upload_updates: Vec<Receiver<Result<usize, String>>>,
     settings: settings::Settings,
     catalog: studio_builder::Catalog,
     selected_skills: Vec<String>,
@@ -557,6 +593,10 @@ impl Studio {
             .flatten()
             .next();
         let has_startup_error = startup_error.is_some();
+        let supabase_status = match supabase::Config::from_environment() {
+            Ok(config) => config.status(),
+            Err(error) => error,
+        };
         let project = env::args_os()
             .nth(1)
             .map(PathBuf::from)
@@ -568,6 +608,9 @@ impl Studio {
             project,
             logo,
             docs: Vec::new(),
+            lsp_clients: HashMap::new(),
+            lsp_status: HashMap::new(),
+            lsp_diagnostics: HashMap::new(),
             active: None,
             file_history: Vec::new(),
             tree_generation: 0,
@@ -615,6 +658,7 @@ impl Studio {
             timeout: 120,
             integrations: Integrations::default(),
             task: String::new(),
+            pasted_images: Vec::new(),
             chat,
             conversations,
             active_conversation,
@@ -645,6 +689,17 @@ impl Studio {
             show_settings: false,
             settings_tab: SettingsTab::Themes,
             settings_search: String::new(),
+            supabase_status,
+            supabase_email: String::new(),
+            supabase_password: String::new(),
+            supabase_auth_status: "Non connecté".into(),
+            supabase_session: None,
+            supabase_auth_updates: Vec::new(),
+            supabase_sync_status: String::new(),
+            supabase_sync_enabled: false,
+            supabase_sync_updates: Vec::new(),
+            supabase_upload_status: String::new(),
+            supabase_upload_updates: Vec::new(),
             settings,
             catalog,
             selected_skills: Vec::new(),
@@ -670,6 +725,382 @@ impl Studio {
         self.error = error;
     }
 
+    fn open_lsp_document(&mut self, path: &Path, text: &str) {
+        let Some(language) = lsp::Language::for_path(path) else {
+            return;
+        };
+        if !self.lsp_clients.contains_key(&language) {
+            match lsp::LspClient::start(language, Some(self.project.clone())) {
+                Ok(client) => {
+                    self.lsp_clients.insert(language, client);
+                    self.lsp_status
+                        .insert(language, "Démarrage du serveur…".into());
+                }
+                Err(error) => {
+                    self.lsp_status.insert(
+                        language,
+                        format!("Impossible de démarrer le client : {error}"),
+                    );
+                    return;
+                }
+            }
+        }
+        if let Some(client) = self.lsp_clients.get(&language)
+            && let Err(error) = client.open_document(path, text.to_owned())
+        {
+            self.lsp_status
+                .insert(language, format!("Erreur d’ouverture : {error}"));
+        }
+    }
+
+    fn change_lsp_document(&mut self, path: &Path, text: String) {
+        let Some(language) = lsp::Language::for_path(path) else {
+            return;
+        };
+        if let Some(client) = self.lsp_clients.get(&language)
+            && let Err(error) = client.change_document(path, text)
+        {
+            self.lsp_status
+                .insert(language, format!("Erreur de synchronisation : {error}"));
+        }
+    }
+
+    fn poll_lsp(&mut self, ctx: &egui::Context) {
+        let languages: Vec<_> = self.lsp_clients.keys().copied().collect();
+        for language in languages {
+            let events = self
+                .lsp_clients
+                .get_mut(&language)
+                .map(lsp::LspClient::poll_events)
+                .unwrap_or_default();
+            for event in events {
+                match event {
+                    lsp::LspEvent::Status(status) => {
+                        let message = match status {
+                            lsp::LspStatus::Starting { executable, .. } => {
+                                format!("Démarrage de {executable}…")
+                            }
+                            lsp::LspStatus::Ready { .. } => "Serveur prêt".into(),
+                            lsp::LspStatus::Unavailable {
+                                executable,
+                                message,
+                                ..
+                            } => format!("{executable} indisponible : {message}"),
+                            lsp::LspStatus::Failed { message, .. } => {
+                                format!("Erreur du serveur : {message}")
+                            }
+                            lsp::LspStatus::Stopped { .. } => "Serveur arrêté".into(),
+                        };
+                        self.lsp_status.insert(language, message);
+                    }
+                    lsp::LspEvent::Diagnostics(diagnostics) => {
+                        self.lsp_diagnostics
+                            .insert(diagnostics.uri, diagnostics.diagnostics);
+                    }
+                    lsp::LspEvent::RequestFailed { message, .. }
+                    | lsp::LspEvent::Error(message) => {
+                        self.lsp_status
+                            .insert(language, format!("Erreur LSP : {message}"));
+                    }
+                    lsp::LspEvent::Completions(_) => {}
+                }
+            }
+        }
+        if !self.lsp_clients.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
+    }
+
+    fn start_supabase_auth(&mut self, action: SupabaseAuthAction) {
+        let config = match supabase::Config::from_environment() {
+            Ok(config) => config,
+            Err(error) => {
+                self.supabase_auth_status = error;
+                return;
+            }
+        };
+        let email = self.supabase_email.trim().to_owned();
+        let password = std::mem::take(&mut self.supabase_password);
+        if email.is_empty() || password.is_empty() {
+            self.supabase_auth_status = "Saisis ton adresse e-mail et ton mot de passe.".into();
+            return;
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        self.supabase_auth_updates.push(receiver);
+        self.supabase_auth_status = match action {
+            SupabaseAuthAction::SignIn => "Connexion en cours…".into(),
+            SupabaseAuthAction::SignUp => "Création du compte…".into(),
+        };
+        thread::spawn(move || {
+            let result = match action {
+                SupabaseAuthAction::SignIn => config.auth_sign_in(&email, &password),
+                SupabaseAuthAction::SignUp => config.auth_sign_up(&email, &password),
+            };
+            let _ = sender.send((action, result));
+        });
+    }
+
+    fn poll_supabase_auth(&mut self) {
+        let mut pending = Vec::new();
+        let mut completed = Vec::new();
+        for receiver in self.supabase_auth_updates.drain(..) {
+            match receiver.try_recv() {
+                Ok(result) => completed.push(result),
+                Err(mpsc::TryRecvError::Empty) => pending.push(receiver),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.supabase_auth_status = "La requête Supabase s’est interrompue.".into();
+                }
+            }
+        }
+        self.supabase_auth_updates = pending;
+        for (action, result) in completed {
+            match result {
+                Ok(value) => {
+                    let access_token = value
+                        .get("access_token")
+                        .and_then(serde_json::Value::as_str);
+                    let user_id = value
+                        .get("user")
+                        .and_then(|user| user.get("id"))
+                        .and_then(serde_json::Value::as_str);
+                    if let (Some(access_token), Some(user_id)) = (access_token, user_id) {
+                        self.supabase_session = Some(SupabaseSession {
+                            user_id: user_id.to_owned(),
+                            access_token: access_token.to_owned(),
+                        });
+                        self.supabase_auth_status =
+                            "Connecté. La session reste en mémoire uniquement.".into();
+                    } else if matches!(action, SupabaseAuthAction::SignUp) {
+                        self.supabase_auth_status =
+                            "Compte créé si l’e-mail est valide. Vérifie ta boîte mail puis connecte-toi.".into();
+                    } else {
+                        self.supabase_auth_status = "Réponse d’authentification incomplète.".into();
+                    }
+                }
+                Err(error) => self.supabase_auth_status = error,
+            }
+        }
+    }
+
+    fn sync_conversations(&mut self, conversations: Vec<conversation_history::Conversation>) {
+        let Some(session) = self.supabase_session.as_ref() else {
+            self.supabase_sync_status = "Connecte-toi avant de synchroniser.".into();
+            return;
+        };
+        let config = match supabase::Config::from_environment() {
+            Ok(config) => config,
+            Err(error) => {
+                self.supabase_sync_status = error;
+                return;
+            }
+        };
+        let access_token = session.access_token.clone();
+        let user_id = session.user_id.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.supabase_sync_updates.push(receiver);
+        self.supabase_sync_status = "Synchronisation des conversations…".into();
+        thread::spawn(move || {
+            let result = conversations.into_iter().try_for_each(|conversation| {
+                let messages = serde_json::to_value(&conversation.messages)
+                    .map_err(|error| error.to_string())?;
+                config.upsert_conversation(
+                    &access_token,
+                    &user_id,
+                    &conversation.id,
+                    &conversation.title,
+                    &messages,
+                )
+            });
+            let _ = sender.send(result);
+        });
+    }
+
+    fn poll_supabase_sync(&mut self) {
+        let mut pending = Vec::new();
+        let mut completed = Vec::new();
+        for receiver in self.supabase_sync_updates.drain(..) {
+            match receiver.try_recv() {
+                Ok(result) => completed.push(result),
+                Err(mpsc::TryRecvError::Empty) => pending.push(receiver),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.supabase_sync_status =
+                        "La synchronisation Supabase s’est interrompue.".into();
+                }
+            }
+        }
+        self.supabase_sync_updates = pending;
+        for result in completed {
+            self.supabase_sync_status = match result {
+                Ok(()) => "Conversations synchronisées.".into(),
+                Err(error) => format!("Synchronisation refusée : {error}"),
+            };
+        }
+    }
+
+    fn upload_pasted_images(&mut self) {
+        let Some(session) = self.supabase_session.as_ref() else {
+            self.supabase_upload_status = "Connecte-toi avant de téléverser les images.".into();
+            return;
+        };
+        let config = match supabase::Config::from_environment() {
+            Ok(config) => config,
+            Err(error) => {
+                self.supabase_upload_status = error;
+                return;
+            }
+        };
+        let mut total_bytes = 0u64;
+        let mut images = Vec::new();
+        for image in &self.pasted_images {
+            let metadata = match fs::metadata(&image.path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    self.supabase_upload_status =
+                        format!("Pièce jointe inaccessible {} : {error}", image.name);
+                    return;
+                }
+            };
+            total_bytes = total_bytes.saturating_add(metadata.len());
+            if metadata.len() > 32 * 1024 * 1024 || total_bytes > 32 * 1024 * 1024 {
+                self.supabase_upload_status =
+                    "Limite de téléversement : 32 Mio au total et par image.".into();
+                return;
+            }
+            match fs::read(&image.path) {
+                Ok(bytes) => images.push((image.name.clone(), bytes)),
+                Err(error) => {
+                    self.supabase_upload_status = format!(
+                        "Lecture de la pièce jointe impossible {} : {error}",
+                        image.name
+                    );
+                    return;
+                }
+            }
+        }
+        if images.is_empty() {
+            self.supabase_upload_status = "Aucune image à téléverser.".into();
+            return;
+        }
+
+        let access_token = session.access_token.clone();
+        let user_id = session.user_id.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.supabase_upload_updates.push(receiver);
+        self.supabase_upload_status = "Téléversement des images…".into();
+        thread::spawn(move || {
+            let result = images
+                .into_iter()
+                .try_fold(0usize, |uploaded, (name, bytes)| {
+                    config.upload_attachment(
+                        &access_token,
+                        &format!("{user_id}/{name}"),
+                        &bytes,
+                    )?;
+                    Ok(uploaded + 1)
+                });
+            let _ = sender.send(result);
+        });
+    }
+
+    fn poll_supabase_uploads(&mut self) {
+        let mut pending = Vec::new();
+        let mut completed = Vec::new();
+        for receiver in self.supabase_upload_updates.drain(..) {
+            match receiver.try_recv() {
+                Ok(result) => completed.push(result),
+                Err(mpsc::TryRecvError::Empty) => pending.push(receiver),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.supabase_upload_status =
+                        "Le téléversement Supabase s’est interrompu.".into();
+                }
+            }
+        }
+        self.supabase_upload_updates = pending;
+        for result in completed {
+            self.supabase_upload_status = match result {
+                Ok(count) => format!("{count} image(s) téléversée(s) dans le bucket privé."),
+                Err(error) => format!("Téléversement refusé : {error}"),
+            };
+        }
+    }
+
+    fn poll_pasted_image(&mut self, ctx: &egui::Context) {
+        let paste_requested =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::V));
+        if !paste_requested {
+            return;
+        }
+
+        let mut clipboard = match arboard::Clipboard::new() {
+            Ok(clipboard) => clipboard,
+            Err(error) => {
+                self.status(
+                    format!("Impossible d’accéder au presse-papiers : {error}"),
+                    true,
+                );
+                return;
+            }
+        };
+        let image = match clipboard.get_image() {
+            Ok(image) => image,
+            Err(_) => return,
+        };
+        if image.width == 0
+            || image.height == 0
+            || image.bytes.len() != image.width.saturating_mul(image.height).saturating_mul(4)
+        {
+            self.status(
+                String::from("Format d’image du presse-papiers non pris en charge"),
+                true,
+            );
+            return;
+        }
+
+        let Some(parent) = env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|dir| dir.join("Studio IA").join("attachments"))
+        else {
+            self.status("LOCALAPPDATA est indisponible", true);
+            return;
+        };
+        if let Err(error) = fs::create_dir_all(&parent) {
+            self.status(
+                format!("Impossible de créer le dossier des pièces jointes : {error}"),
+                true,
+            );
+            return;
+        }
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let name = format!("Pasted Image-{timestamp}.png");
+        let path = parent.join(&name);
+        let rgba = image::RgbaImage::from_raw(
+            image.width as u32,
+            image.height as u32,
+            image.bytes.into_owned(),
+        );
+        let Some(rgba) = rgba else {
+            self.status("Image du presse-papiers invalide", true);
+            return;
+        };
+        if let Err(error) = rgba.save_with_format(&path, image::ImageFormat::Png) {
+            self.status(
+                format!("Impossible d’enregistrer la pièce jointe : {error}"),
+                true,
+            );
+            return;
+        }
+
+        self.task
+            .push_str(if self.task.is_empty() { "" } else { "\n" });
+        self.task.push_str(&format!("#attachment:{name}"));
+        self.pasted_images.push(PastedImage { name, path });
+        self.status("Image collée ajoutée aux pièces jointes", false);
+    }
+
     fn save_conversations(&mut self) {
         if let Err(error) = conversation_history::save(&self.conversations) {
             self.status(
@@ -680,7 +1111,7 @@ impl Studio {
     }
 
     fn append_to_conversation(&mut self, id: &str, message: ChatMessage) {
-        if let Some(conversation) = self
+        let updated = if let Some(conversation) = self
             .conversations
             .iter_mut()
             .find(|conversation| conversation.id == id)
@@ -689,7 +1120,15 @@ impl Studio {
             if self.active_conversation == id {
                 self.chat.clone_from(&conversation.messages);
             }
+            Some(conversation.clone())
+        } else {
+            None
+        };
+        if let Some(conversation) = updated {
             self.save_conversations();
+            if self.supabase_sync_enabled {
+                self.sync_conversations(vec![conversation]);
+            }
         }
     }
 
@@ -749,6 +1188,9 @@ impl Studio {
             .set_directory(&self.project)
             .pick_folder()
         {
+            self.lsp_clients.clear();
+            self.lsp_status.clear();
+            self.lsp_diagnostics.clear();
             self.tree = FileTree::scan(&path);
             self.project = path;
             self.docs.clear();
@@ -792,6 +1234,9 @@ impl Studio {
         }
         match Document::open(path) {
             Ok(doc) => {
+                if doc.preview.is_none() {
+                    self.open_lsp_document(&doc.path, &doc.text);
+                }
                 self.active = Some(self.docs.len());
                 self.docs.push(doc);
                 self.status("Fichier ouvert", false);
@@ -870,7 +1315,15 @@ impl Studio {
                         if let Some(contents) = &change.after {
                             self.docs[index].text.clone_from(contents);
                             self.docs[index].saved.clone_from(contents);
+                            self.change_lsp_document(&path, contents.clone());
                         } else {
+                            let path = self.docs[index].path.clone();
+                            if let Some(language) = lsp::Language::for_path(&path) {
+                                if let Some(client) = self.lsp_clients.get(&language) {
+                                    let _ = client.close_document(&path);
+                                }
+                                self.lsp_diagnostics.remove(&lsp::path_to_file_uri(&path));
+                            }
                             self.docs.remove(index);
                             self.active = match self.active {
                                 Some(active) if active == index => self.docs.len().checked_sub(1),
@@ -1323,6 +1776,10 @@ impl Studio {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_lsp(ctx);
+        self.poll_supabase_auth();
+        self.poll_supabase_sync();
+        self.poll_supabase_uploads();
         for provider in Provider::ALL {
             if !self.catalogue_requested[provider as usize] {
                 self.refresh_catalogue(provider);
@@ -2158,6 +2615,27 @@ impl Studio {
                         .desired_width(f32::INFINITY)
                         .char_limit(16_000),
                 );
+                if !self.pasted_images.is_empty() {
+                    let mut remove = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (index, image) in self.pasted_images.iter().enumerate() {
+                            ui.group(|ui| {
+                                ui.label(&image.name);
+                                if ui.small_button("×").clicked() {
+                                    remove = Some(index);
+                                }
+                            });
+                        }
+                    });
+                    if let Some(index) = remove {
+                        if let Some(image) = self.pasted_images.get(index) {
+                            let attachment = format!("#attachment:{}", image.name);
+                            self.task = self.task.replace(&attachment, "").trim().to_owned();
+                            let _ = fs::remove_file(&image.path);
+                        }
+                        self.pasted_images.remove(index);
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.menu_button("+", |ui| {
                         if ui.button("Joindre une session").clicked() {
@@ -2397,6 +2875,7 @@ impl Studio {
                         });
                 });
         }
+        let mut lsp_change = None;
         egui::CentralPanel::default().show(ctx, |ui| {
             let working = self
                 .steps
@@ -2495,6 +2974,13 @@ impl Studio {
                 if self.docs[index].dirty() {
                     self.status("Enregistre le fichier avant de fermer son onglet.", true);
                 } else {
+                    let path = self.docs[index].path.clone();
+                    if let Some(language) = lsp::Language::for_path(&path) {
+                        if let Some(client) = self.lsp_clients.get(&language) {
+                            let _ = client.close_document(&path);
+                        }
+                        self.lsp_diagnostics.remove(&lsp::path_to_file_uri(&path));
+                    }
                     self.docs.remove(index);
                     self.active = self.docs.len().checked_sub(1).map(|last| last.min(index));
                 }
@@ -2513,6 +2999,44 @@ impl Studio {
                     .color(MUTED)
                     .small(),
                 );
+                if let Some(language) = lsp::Language::for_path(&doc.path) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("LSP · {}", language.language_id()))
+                                .color(MUTED)
+                                .small(),
+                        );
+                        ui.label(
+                            self.lsp_status
+                                .get(&language)
+                                .map(String::as_str)
+                                .unwrap_or("En attente"),
+                        );
+                    });
+                    let uri = lsp::path_to_file_uri(&doc.path);
+                    if let Some(diagnostics) = self.lsp_diagnostics.get(&uri) {
+                        for diagnostic in diagnostics.iter().take(4) {
+                            let severity = match diagnostic.severity {
+                                Some(lsp::DiagnosticSeverity::Error) => "Erreur",
+                                Some(lsp::DiagnosticSeverity::Warning) => "Avertissement",
+                                Some(lsp::DiagnosticSeverity::Information) => "Info",
+                                Some(lsp::DiagnosticSeverity::Hint) => "Suggestion",
+                                Some(lsp::DiagnosticSeverity::Other(_)) | None => "Diagnostic",
+                            };
+                            ui.label(
+                                RichText::new(format!("{severity} : {}", diagnostic.message))
+                                    .small(),
+                            );
+                        }
+                        if diagnostics.len() > 4 {
+                            ui.label(
+                                RichText::new(format!("… et {} autre(s)", diagnostics.len() - 4))
+                                    .small()
+                                    .weak(),
+                            );
+                        }
+                    }
+                }
                 if let Some(view) = &mut doc.preview {
                     let mut requested = None;
                     let page = view.offset / PREVIEW_PAGE + 1;
@@ -2565,9 +3089,14 @@ impl Studio {
                     code_editor::show(ui, &doc.path, Some(view.offset), &mut doc.text.as_str());
                     return;
                 }
-                code_editor::show(ui, &doc.path, None, &mut doc.text);
+                if code_editor::show(ui, &doc.path, None, &mut doc.text) {
+                    lsp_change = Some((doc.path.clone(), doc.text.clone()));
+                }
             }
         });
+        if let Some((path, text)) = lsp_change {
+            self.change_lsp_document(&path, text);
+        }
     }
 
     fn diff_preview(&mut self, ui: &mut egui::Ui) {
@@ -3444,6 +3973,11 @@ impl Studio {
                     "instructions prompts profils workflows",
                 ),
                 (
+                    SettingsTab::Supabase,
+                    "Supabase",
+                    "cloud authentification conversations pièces jointes",
+                ),
+                (
                     SettingsTab::Remote,
                     "Serveurs distants",
                     "ssh connexion hôte installation",
@@ -3577,6 +4111,82 @@ impl Studio {
                 ui.label("Le routage s’appuie sur les CLIs configurées; il ne télécharge aucun modèle automatiquement.");
             }
             SettingsTab::AgentsSkills => self.builder_panel(ui),
+            SettingsTab::Supabase => {
+                ui.heading("Supabase");
+                ui.label(&self.supabase_status);
+                ui.label("La clé publishable identifie l’application; elle ne donne pas accès aux données sans session utilisateur et policies RLS.");
+                if let Some(session) = self.supabase_session.as_ref() {
+                    ui.label(format!("Connecté · compte {}", session.user_id));
+                    if ui.button("Se déconnecter").clicked() {
+                        self.supabase_session = None;
+                        self.supabase_sync_enabled = false;
+                        self.supabase_auth_status = "Déconnecté.".into();
+                        self.supabase_sync_status.clear();
+                    }
+                    ui.checkbox(
+                        &mut self.supabase_sync_enabled,
+                        "Synchroniser automatiquement les nouveaux messages",
+                    );
+                    if ui
+                        .button("Synchroniser l’historique local maintenant")
+                        .clicked()
+                    {
+                        self.sync_conversations(self.conversations.clone());
+                    }
+                    if !self.supabase_sync_status.is_empty() {
+                        ui.label(&self.supabase_sync_status);
+                    }
+                    if !self.pasted_images.is_empty() {
+                        if ui
+                            .add_enabled(
+                                self.supabase_upload_updates.is_empty(),
+                                egui::Button::new("Téléverser les images jointes"),
+                            )
+                            .clicked()
+                        {
+                            self.upload_pasted_images();
+                        }
+                        ui.label(format!(
+                            "{} image(s) actuellement jointes au chat",
+                            self.pasted_images.len()
+                        ));
+                    }
+                    if !self.supabase_upload_status.is_empty() {
+                        ui.label(&self.supabase_upload_status);
+                    }
+                } else {
+                    ui.label("Connecte-toi avec ton compte Supabase. Le mot de passe n’est gardé qu’en mémoire pendant la connexion.");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.supabase_email)
+                            .hint_text("E-mail")
+                            .desired_width(300.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.supabase_password)
+                            .password(true)
+                            .hint_text("Mot de passe")
+                            .desired_width(300.0),
+                    );
+                    let busy = !self.supabase_auth_updates.is_empty();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Se connecter"))
+                            .clicked()
+                        {
+                            self.start_supabase_auth(SupabaseAuthAction::SignIn);
+                        }
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("Créer un compte"))
+                            .clicked()
+                        {
+                            self.start_supabase_auth(SupabaseAuthAction::SignUp);
+                        }
+                    });
+                    ui.label(&self.supabase_auth_status);
+                }
+                ui.separator();
+                ui.label("Applique d’abord la migration `supabase/migrations/20261209140100_studio_ia.sql` dans le SQL Editor du projet. Les conversations restent locales tant que tu ne déclenches pas leur synchronisation. Les projets/fichiers, les réglages cloud et le temps réel ne sont pas encore raccordés.");
+            }
             SettingsTab::Remote => {
                 ui.heading("Hôtes distants · SSH");
                 ui.label("Les secrets ne sont pas stockés ici : configure une clé dans l’agent SSH ou choisis un chemin de clé privé.");
@@ -4243,6 +4853,7 @@ fn model_picker(
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll(ctx);
+        self.poll_pasted_image(ctx);
         self.poll_auxiliary(ctx);
         self.start_next_task();
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {

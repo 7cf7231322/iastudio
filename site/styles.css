@@ -49,12 +49,15 @@ nav a, .footer a { color: var(--muted); font-size: 13px; }
 nav a:hover, .footer a:hover { color: var(--text); }
 nav .nav-cta { color: var(--text); }
 nav .nav-current { color: var(--accent); }
+.language-link { border: 1px solid var(--line); border-radius: 4px; color: var(--text); font-size: 10px; letter-spacing: .08em; padding: 4px 7px; }
+.language-link:hover { border-color: var(--accent); }
 
 .hero, .section, .principle-band, .rea-callout, .docs-layout {
   margin-left: auto;
   margin-right: auto;
   max-width: var(--max);
 }
+.language-page { scroll-margin-top: 16px; }
 
 .hero { padding: 116px 24px 92px; }
 .eyebrow { color: var(--accent); font-size: 11px; font-weight: 650; letter-spacing: .15em; margin: 0 0 20px; text-transform: uppercase; }

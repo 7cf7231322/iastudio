@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Versions of **Studio IA** (`equipe-ia-studio`) currently supported with security updates:
+Versions of **Studio IA** currently supported with security updates:
 
 | Version | Supported |
 | ------- | --------- |
