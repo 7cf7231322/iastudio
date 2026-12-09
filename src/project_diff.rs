@@ -99,6 +99,14 @@ impl FileChange {
 pub struct ProjectProposal {
     pub root: PathBuf,
     pub changes: Vec<FileChange>,
+    #[serde(default)]
+    pub origin: Option<ProposalOrigin>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ProposalOrigin {
+    pub agent: String,
+    pub phase: String,
 }
 
 pub struct Workspace {
@@ -197,6 +205,7 @@ impl Workspace {
         Ok(ProjectProposal {
             root: self.root.clone(),
             changes,
+            origin: None,
         })
     }
 }
@@ -421,6 +430,13 @@ impl ProjectProposal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proposals_without_origin_remain_loadable() {
+        let proposal: ProjectProposal =
+            serde_json::from_str(r#"{"root":"project","changes":[]}"#).unwrap();
+        assert!(proposal.origin.is_none());
+    }
 
     #[test]
     fn agent_changes_stay_in_the_temporary_copy_until_confirmation() {

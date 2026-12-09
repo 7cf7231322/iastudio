@@ -104,7 +104,7 @@
 cargo fmt --all -- --check
 cargo test --locked --target x86_64-pc-windows-msvc
 cargo build --locked --release --target x86_64-pc-windows-msvc</code></pre>
-        <p>L’exécutable est généré dans <code>target\x86_64-pc-windows-msvc\release\equipe-ia-studio.exe</code>. Pour produire l’installateur Windows, installez Inno Setup 6 puis lancez :</p>
+        <p>L’exécutable est généré dans <code>target\x86_64-pc-windows-msvc\release\studio-ia.exe</code>. Pour produire l’installateur Windows, installez Inno Setup 6 puis lancez :</p>
         <pre><code>&amp; "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\Studio-IA.iss</code></pre>
         <p>Le workflow Windows du dépôt exécute les tests et publie les artefacts lors d’un tag de version.</p>
       </section>

@@ -15,6 +15,7 @@ Application de bureau Windows native écrite en Rust avec `eframe`/`egui` (pas d
 - `src/rea.rs` : vérification des prérequis et configuration de REA.
 - `src/engine.rs`, `src/models.rs`, `src/sessions.rs`, `src/conversation_history.rs` : orchestration, catalogues CLI, import de sessions et historique du chat.
 - `assets/` : logo et lecteur local de sessions Antigravity.
+- `extensions/studio-ia-vscode/` : extension Studio IA pour VS Code et Cursor.
 - `site/` : site vitrine et guide statiques pour GitHub Pages (HTML/CSS, sans JavaScript).
 - `installer/Studio-IA.iss` : installateur Windows Inno Setup.
 - `.github/workflows/windows-release.yml` : tests, compilation MSVC et publication des artefacts sur les tags `v*`.
@@ -31,9 +32,11 @@ Les quotas Codex et Antigravity sont lus uniquement quand leurs CLI les exposent
 
 Le panneau **Historique** conserve localement les conversations de Studio IA dans `%LOCALAPPDATA%\Studio IA\conversations.json`; il permet de les rouvrir et d’exporter la conversation active en JSON ou Markdown. Une réponse de tâche reste liée à la conversation qui l’a lancée, même si une autre conversation est ouverte entre-temps. Le panneau **Sessions** recherche à son ouverture les conversations locales récentes de Codex, Claude Code et Antigravity CLI. Il accepte aussi les exports JSONL, JSON, Markdown et TXT. La lecture des bases Antigravity utilise Node.js 22.13 ou supérieur, via le lecteur embarqué. Une conversation jointe est utilisée comme texte de référence pour le prochain message.
 
-L’aperçu Diff permet d’appliquer ou de rejeter chaque fichier séparément, ou de traiter toutes les modifications à la fois. Les fichiers non traités restent dans la proposition en attente.
+Pendant une tâche, Studio IA affiche les agents et phases en cours; les fichiers proposés sont marqués dans l’explorateur. L’aperçu montre le contenu dans l’éditeur et permet d’appliquer ou rejeter chaque fichier séparément, ou de traiter toutes les modifications à la fois. Les fichiers non traités restent dans la proposition en attente; rien n’est appliqué avant confirmation.
 
 Les agents et skills créés dans **Paramètres → Agents & Skills** sont stockés localement, peuvent être importés/exportés en JSON et les agents actifs peuvent être ajoutés à l’équipe d’une tâche. Les instructions propres aux agents et les skills sélectionnés sont transmises comme contexte au modèle. Les autorisations d’écriture restent contrôlées par l’option globale du chat.
+
+L’extension `extensions/studio-ia-vscode/` fonctionne dans VS Code/Cursor. Elle ne constitue pas un hôte d’extensions VS Code dans l’application native Studio IA.
 
 **Serveur distant :** les profils SSH stockent les métadonnées et le chemin de clé, jamais le contenu des clés ou des mots de passe. Le test SSH utilise OpenSSH en mode non interactif; la connexion interactive s’ouvre dans une console externe. Studio IA ne fournit pas de daemon serveur distant : le bouton de préparation exécute, après confirmation, `npx rea-agents setup` sur l’hôte pour configurer le client choisi. Le téléchargement libre HTTPS enregistre le fichier localement sans l’exécuter.
 
@@ -49,7 +52,7 @@ cargo test --locked --target x86_64-pc-windows-msvc
 cargo build --locked --release --target x86_64-pc-windows-msvc
 ```
 
-L’exécutable est `target\x86_64-pc-windows-msvc\release\equipe-ia-studio.exe`.
+L’exécutable est `target\x86_64-pc-windows-msvc\release\studio-ia.exe`.
 
 Pour générer un installateur, installer [Inno Setup 6](https://jrsoftware.org/isinfo.php), puis lancer :
 

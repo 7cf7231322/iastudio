@@ -42,5 +42,5 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            target/x86_64-pc-windows-msvc/release/equipe-ia-studio.exe
+            target/x86_64-pc-windows-msvc/release/studio-ia.exe
             dist/Studio-IA-Setup.exe

@@ -1,6 +1,6 @@
 #define AppName "Studio IA"
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.2"
 #endif
 
 [Setup]
@@ -17,17 +17,17 @@ ArchitecturesAllowed=x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-UninstallDisplayIcon={app}\equipe-ia-studio.exe
+UninstallDisplayIcon={app}\studio-ia.exe
 
 [Tasks]
 Name: "desktopicon"; Description: "Créer une icône sur le Bureau"; GroupDescription: "Options supplémentaires :"
 
 [Files]
-Source: "..\target\x86_64-pc-windows-msvc\release\equipe-ia-studio.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\x86_64-pc-windows-msvc\release\studio-ia.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Studio IA"; Filename: "{app}\equipe-ia-studio.exe"
-Name: "{autodesktop}\Studio IA"; Filename: "{app}\equipe-ia-studio.exe"; Tasks: desktopicon
+Name: "{group}\Studio IA"; Filename: "{app}\studio-ia.exe"
+Name: "{autodesktop}\Studio IA"; Filename: "{app}\studio-ia.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\equipe-ia-studio.exe"; Description: "Lancer Studio IA"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\studio-ia.exe"; Description: "Lancer Studio IA"; Flags: postinstall nowait skipifsilent

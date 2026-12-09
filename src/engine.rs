@@ -713,12 +713,13 @@ fn staged_workflow(run: &Run, events: &Sender<Event>) -> Result<(), String> {
             .into(),
     ));
     workflow(&staged_run, events)?;
-    let proposal = workspace.proposal()?;
+    let mut proposal = workspace.proposal()?;
     if proposal.changes.is_empty() {
         let _ = events.send(Event::Log(
             "L’agent n’a proposé aucun changement de fichier.".into(),
         ));
     } else {
+        proposal.origin = Some(proposal_origin(&run.director));
         let _ = events.send(Event::Log(format!(
             "{} fichier(s) à examiner avant application.",
             proposal.changes.len()
@@ -726,6 +727,18 @@ fn staged_workflow(run: &Run, events: &Sender<Event>) -> Result<(), String> {
         let _ = events.send(Event::Proposal(proposal));
     }
     Ok(())
+}
+
+fn proposal_origin(director: &Agent) -> crate::project_diff::ProposalOrigin {
+    let (agent, phase) = if director.provider == Provider::Codex {
+        (director.name.clone(), "Décision")
+    } else {
+        ("Implémentation".into(), "Code")
+    };
+    crate::project_diff::ProposalOrigin {
+        agent,
+        phase: phase.into(),
+    }
 }
 
 fn workflow(run: &Run, events: &Sender<Event>) -> Result<(), String> {
@@ -976,6 +989,30 @@ fn workflow(run: &Run, events: &Sender<Event>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proposal_origin_tracks_the_workflow_writer() {
+        let director = Agent {
+            name: "Arbitre".into(),
+            provider: Provider::Codex,
+            model: String::new(),
+            role: String::new(),
+            instructions: String::new(),
+            effort: None,
+            allow_tools: true,
+        };
+        let origin = proposal_origin(&director);
+        assert_eq!(origin.agent, "Arbitre");
+        assert_eq!(origin.phase, "Décision");
+
+        let non_codex = Agent {
+            provider: Provider::Gemini,
+            ..director
+        };
+        let origin = proposal_origin(&non_codex);
+        assert_eq!(origin.agent, "Implémentation");
+        assert_eq!(origin.phase, "Code");
+    }
 
     #[test]
     fn checkpoint_keeps_completed_report_and_omits_connector_secret() {

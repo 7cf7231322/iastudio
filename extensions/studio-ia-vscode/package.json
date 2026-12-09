@@ -1,0 +1,22 @@
+{
+  "name": "studio-ia",
+  "displayName": "Studio IA",
+  "description": "Studio de développement assisté par IA dans Cursor et VS Code.",
+  "version": "0.1.2",
+  "publisher": "studioia",
+  "engines": { "vscode": "^1.85.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onView:studio-ia.panel"],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "studio-ia", "title": "Studio IA", "icon": "studio-ia.svg" }]
+    },
+    "views": {
+      "studio-ia": [{ "id": "studio-ia.panel", "name": "Studio IA", "type": "webview" }]
+    }
+  },
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  }
+}

@@ -35,6 +35,14 @@ use std::{
 
 const MUTED: Color32 = Color32::from_gray(175);
 
+fn proposal_preview(change: &project_diff::FileChange) -> &str {
+    change
+        .after
+        .as_deref()
+        .or(change.before.as_deref())
+        .unwrap_or_default()
+}
+
 fn main() -> eframe::Result<()> {
     let logo = logo_image();
     let mut viewport = egui::ViewportBuilder::default()
@@ -250,6 +258,27 @@ mod document_tests {
     }
 }
 
+#[cfg(test)]
+mod proposal_preview_tests {
+    use super::*;
+
+    #[test]
+    fn preview_shows_proposed_content_or_deleted_file_contents() {
+        let modified = project_diff::FileChange {
+            path: "src/lib.rs".into(),
+            before: Some("old".into()),
+            after: Some("new".into()),
+        };
+        let deleted = project_diff::FileChange {
+            path: "src/remove.rs".into(),
+            before: Some("existing".into()),
+            after: None,
+        };
+        assert_eq!(proposal_preview(&modified), "new");
+        assert_eq!(proposal_preview(&deleted), "existing");
+    }
+}
+
 struct FileTree {
     path: PathBuf,
     is_dir: bool,
@@ -282,14 +311,20 @@ impl FileTree {
         entries
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, active: Option<&Path>, open: &mut Option<PathBuf>) {
+    fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        active: Option<&Path>,
+        proposal: Option<&project_diff::ProjectProposal>,
+        open: &mut Option<PathBuf>,
+    ) {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         if self.is_dir {
             egui::CollapsingHeader::new(RichText::new(name.as_ref()).size(13.0))
                 .id_salt(&self.path)
                 .show(ui, |ui| {
                     for child in self.children.get_or_insert_with(|| Self::scan(&self.path)) {
-                        child.ui(ui, active, open);
+                        child.ui(ui, active, proposal, open);
                     }
                 });
         } else {
@@ -320,9 +355,45 @@ impl FileTree {
                     ..Default::default()
                 },
             );
+            if proposal.is_some_and(|proposal| {
+                proposal
+                    .changes
+                    .iter()
+                    .any(|change| proposal.root.join(&change.path) == self.path)
+            }) {
+                row.append(
+                    "  · proposé",
+                    4.0,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(11.0),
+                        color: Color32::from_rgb(220, 180, 112),
+                        ..Default::default()
+                    },
+                );
+            }
             if ui
                 .selectable_label(active == Some(self.path.as_path()), row)
-                .on_hover_text(self.path.display().to_string())
+                .on_hover_text(
+                    proposal
+                        .and_then(|proposal| {
+                            proposal
+                                .changes
+                                .iter()
+                                .find(|change| proposal.root.join(&change.path) == self.path)
+                                .map(|_| {
+                                    proposal.origin.as_ref().map_or_else(
+                                        || "Fichier proposé par le workflow".to_owned(),
+                                        |origin| {
+                                            format!(
+                                                "Proposé par {} · {}",
+                                                origin.agent, origin.phase
+                                            )
+                                        },
+                                    )
+                                })
+                        })
+                        .unwrap_or_else(|| self.path.display().to_string()),
+                )
                 .clicked()
             {
                 *open = Some(self.path.clone());
@@ -1866,6 +1937,7 @@ impl Studio {
                     .to_string_lossy()
                     .into_owned();
                 let active = self.active.map(|index| self.docs[index].path.as_path());
+                let proposal = self.pending_proposal.as_ref();
                 let mut open = None;
                 let filter = self.filter.to_lowercase();
                 egui::TopBottomPanel::bottom("explorer-details")
@@ -1913,7 +1985,7 @@ impl Studio {
                                         .to_lowercase()
                                         .contains(&filter)
                                 {
-                                    entry.ui(ui, active, &mut open);
+                                    entry.ui(ui, active, proposal, &mut open);
                                 }
                             }
                         });
@@ -2326,6 +2398,19 @@ impl Studio {
                 });
         }
         egui::CentralPanel::default().show(ctx, |ui| {
+            let working = self
+                .steps
+                .iter()
+                .filter(|step| step.state == "En cours")
+                .map(|step| format!("{} · {}", step.agent.name, step.phase))
+                .collect::<Vec<_>>();
+            if !working.is_empty() {
+                ui.label(
+                    RichText::new(format!("En cours · {}", working.join("  ·  ")))
+                        .color(self.settings.theme.accent())
+                        .strong(),
+                );
+            }
             if self.pending_proposal.is_some() {
                 self.diff_preview(ui);
                 return;
@@ -2496,6 +2581,11 @@ impl Studio {
                 RichText::new(format!("{} fichier(s)", proposal.changes.len()))
                     .color(self.settings.theme.accent()),
             );
+            let source = proposal.origin.as_ref().map_or_else(
+                || "Source : workflow (agent non attribué)".to_owned(),
+                |origin| format!("Source : {} · {}", origin.agent, origin.phase),
+            );
+            ui.label(RichText::new(source).color(MUTED).small());
         });
         ui.label(
             RichText::new("Les fichiers d’origine n’ont pas été modifiés. Vérifie le diff, puis applique-le explicitement ou rejette-le.")
@@ -2526,7 +2616,6 @@ impl Studio {
                     }
                 });
             if let Some(change) = proposal.changes.get(selected) {
-                diff = change.diff();
                 egui::ScrollArea::both()
                     .id_salt("diff-content")
                     .show(&mut columns[1], |ui| {
@@ -2535,16 +2624,28 @@ impl Studio {
                                 .strong()
                                 .color(self.settings.theme.accent()),
                         );
-                        for line in diff.lines() {
-                            let color = if line.starts_with('+') && !line.starts_with("+++") {
-                                Color32::from_gray(170)
-                            } else if line.starts_with('-') && !line.starts_with("---") {
-                                Color32::from_gray(165)
-                            } else {
-                                MUTED
-                            };
-                            ui.colored_label(color, RichText::new(line).monospace());
+                        if change.after.is_none() {
+                            ui.label(
+                                RichText::new("Suppression proposée · le contenu d’origine est affiché en lecture seule.")
+                                    .color(MUTED)
+                                    .small(),
+                            );
                         }
+                        let mut preview = proposal_preview(change);
+                        code_editor::show(ui, &change.path, None, &mut preview);
+                        diff = change.diff();
+                        ui.collapsing("Voir le diff textuel", |ui| {
+                            for line in diff.lines() {
+                                let color = if line.starts_with('+') && !line.starts_with("+++") {
+                                    Color32::from_gray(170)
+                                } else if line.starts_with('-') && !line.starts_with("---") {
+                                    Color32::from_gray(165)
+                                } else {
+                                    MUTED
+                                };
+                                ui.colored_label(color, RichText::new(line).monospace());
+                            }
+                        });
                     });
             }
         });
