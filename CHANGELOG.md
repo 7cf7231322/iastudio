@@ -12,6 +12,8 @@
 - Release builds for Windows x64, Linux x86_64, macOS Intel x64, and Apple Silicon ARM64. Windows includes a setup installer, a standalone portable executable, and a portable ZIP. Automated tests run on Windows only; Linux and macOS are built without tests.
 - English-first, French-second README and website documentation.
 - Updated the GitHub Wiki home page to match the current project and Supabase status.
+- Windows updates can install the setup package or replace a portable executable after SHA-256 verification; Linux and macOS updates remain guided downloads.
+- Release builds embed the Supabase URL and only an anon/publishable client key, obfuscated in the executable and supplied through GitHub Actions secrets.
 
 ### Limitations
 
@@ -39,6 +41,8 @@
 - Builds de release pour Windows x64, Linux x86_64, macOS Intel x64 et Apple Silicon ARM64. Windows fournit un installateur, un exécutable portable et son ZIP. Les tests automatisés s’exécutent uniquement sous Windows ; Linux et macOS sont compilés sans tests.
 - README et documentation du site en anglais d’abord, puis en français.
 - Page d’accueil de la Wiki GitHub mise à jour pour refléter l’état réel du projet et de Supabase.
+- Mise à jour Windows avec installation du setup ou remplacement du binaire portable après vérification SHA-256 ; le téléchargement Linux/macOS reste guidé.
+- Les builds de release intègrent l’URL Supabase et uniquement une clé cliente anon/publishable, obfusquées dans l’exécutable et fournies par les secrets GitHub Actions.
 
 #### Limites
 

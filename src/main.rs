@@ -18,6 +18,7 @@ mod studio_builder;
 mod supabase;
 mod theme;
 mod title_bar;
+mod updater;
 
 use eframe::egui::{self, Color32, RichText};
 use engine::{Agent, Event, Integrations, Provider, Run, Step};
@@ -419,6 +420,7 @@ enum TeamTab {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
+    Updates,
     Themes,
     Optimizer,
     AgentsSkills,
@@ -448,6 +450,7 @@ struct SupabaseSession {
 }
 
 struct Studio {
+    updater: updater::Updater,
     logo: Option<egui::TextureHandle>,
     project: PathBuf,
     tree: Vec<FileTree>,
@@ -704,6 +707,7 @@ impl Studio {
             settings,
             catalog,
             selected_skills: Vec::new(),
+            updater: updater::Updater::start(),
             remote_status: String::new(),
             rea_status: String::new(),
             rea_process: None,
@@ -2283,6 +2287,11 @@ impl Studio {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if self.updater.available() && ui.button("Mise à jour disponible").clicked() {
+                        self.settings_search.clear();
+                        self.settings_tab = SettingsTab::Updates;
+                        self.show_settings = true;
+                    }
                     ui.colored_label(
                         if self.error {
                             Color32::from_gray(238)
@@ -3958,6 +3967,11 @@ impl Studio {
             let query = self.settings_search.trim().to_lowercase();
             let tabs = [
                 (
+                    SettingsTab::Updates,
+                    "Mises à jour",
+                    "version vérifier télécharger release",
+                ),
+                (
                     SettingsTab::Themes,
                     "Apparence",
                     "thème themes noir blanc contraste",
@@ -4050,6 +4064,10 @@ impl Studio {
 
     fn settings_content(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, tab: SettingsTab) {
         match tab {
+            SettingsTab::Updates => {
+                let has_unsaved_documents = self.docs.iter().any(|document| document.dirty());
+                self.updater.panel(ui, has_unsaved_documents);
+            }
             SettingsTab::Themes => {
                 ui.heading("Apparence");
                 ui.label("Choisis un thème natif, appliqué immédiatement.");
@@ -4892,6 +4910,7 @@ fn model_picker(
 impl eframe::App for Studio {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll(ctx);
+        self.updater.poll(ctx);
         self.poll_pasted_image(ctx);
         self.poll_auxiliary(ctx);
         self.start_next_task();

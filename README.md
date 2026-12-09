@@ -43,6 +43,8 @@ Press **Ctrl+V** to add clipboard images to a message. Images are saved locally 
 
 Supabase configuration is local to the application. Store `SUPABASE_URL` and `SUPABASE_ANON_KEY` in `%LOCALAPPDATA%\Studio IA\supabase.env`; `.env.example` contains placeholders only. Use a public/publishable client key, never a service-role secret. The local configuration file is not tracked by Git. Email/password authentication is available. Conversation data syncs **one way, from Studio IA to Supabase**; this is not a two-way merge or a download of cloud conversations. Images currently attached to a conversation can be uploaded manually. This does not synchronize project files or other attachments, and there are no cloud settings or realtime updates. The user must apply the provided migration to their Supabase project before using the cloud features. Do not put personal credentials, secret keys, or user-specific configuration in source files or share them.
 
+Release builds embed the Supabase URL and public anon/publishable key from the GitHub Actions secrets `SUPABASE_URL` and `SUPABASE_ANON_KEY`; configure both before publishing a version tag. The values are obfuscated in the executable to avoid plain-text strings, but this is not encryption: anyone with the app can recover a public client key. Never provide a `service_role` or other secret key. A local `supabase.env` can override the embedded public configuration.
+
 ### Language server diagnostics
 
 Basic diagnostics are available for Rust, Python, JavaScript, TypeScript, and Go. Studio IA attempts to start `rust-analyzer`, `pyright-langserver`, `typescript-language-server`, or `gopls` when editing the corresponding file. These language servers are **not bundled**; install and configure them separately so they are available in `PATH`. If a server is unavailable, editing still works. This integration does not provide visible completion, code actions, diagnostic range highlighting, or per-server configuration. Other languages, including PowerShell, are not supported by this integration.
@@ -64,6 +66,8 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 ```
 
 The executable is `target\x86_64-pc-windows-msvc\release\studio-ia.exe`.
+
+The in-app updater installs a verified Windows setup package or updates a portable executable after confirmation; save modified files first. Linux and macOS updates download a verified package for manual installation.
 
 To create a Windows installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then run:
 
@@ -124,6 +128,8 @@ Les agents et skills créés dans **Paramètres → Agents & Skills** sont stock
 
 La configuration Supabase est locale à l’application. Enregistrez `SUPABASE_URL` et `SUPABASE_ANON_KEY` dans `%LOCALAPPDATA%\Studio IA\supabase.env`; `.env.example` ne contient que des valeurs fictives. Utilisez uniquement une clé cliente publique/publishable, jamais une clé secrète de service. Ce fichier local n’est pas suivi par Git. L’authentification par e-mail et mot de passe est disponible. La synchronisation des conversations est **unidirectionnelle, de Studio IA vers Supabase** ; il ne s’agit pas d’une fusion bidirectionnelle ni d’un téléchargement des conversations cloud. Les images actuellement attachées à une conversation peuvent être téléversées manuellement. Il n’y a pas de synchronisation des projets ou fichiers, des paramètres cloud, ni de mises à jour en temps réel. L’utilisateur doit appliquer la migration fournie à son projet Supabase avant d’utiliser les fonctions cloud. Ne placez pas d’identifiants personnels, de clés secrètes ou de configuration utilisateur dans le code source et ne les partagez pas.
 
+Les builds de release intègrent l’URL Supabase et la clé publique anon/publishable fournies par les secrets GitHub Actions `SUPABASE_URL` et `SUPABASE_ANON_KEY`; configurez-les avant de publier un tag de version. Les valeurs sont obfusquées dans l’exécutable pour éviter leur affichage en clair, mais ce n’est pas un chiffrement : toute personne ayant l’application peut retrouver une clé cliente publique. Ne fournissez jamais une clé `service_role` ni une autre clé secrète. Un fichier local `supabase.env` peut remplacer cette configuration publique intégrée.
+
 ### Diagnostics des serveurs de langage
 
 Des diagnostics de base sont disponibles pour Rust, Python, JavaScript, TypeScript et Go. Studio IA tente de démarrer `rust-analyzer`, `pyright-langserver`, `typescript-language-server` ou `gopls` pour le fichier correspondant. Ces serveurs ne sont **pas fournis avec l’application** : installez-les et configurez-les séparément pour qu’ils soient disponibles dans `PATH`. Si un serveur est absent, l’édition reste possible. L’intégration n’offre pas de complétion visible, d’actions de code, de surlignage des plages diagnostiquées ni de configuration propre à chaque serveur. Les autres langages, dont PowerShell, ne sont pas pris en charge.
@@ -145,6 +151,8 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 ```
 
 L’exécutable est `target\x86_64-pc-windows-msvc\release\studio-ia.exe`.
+
+Le système intégré installe un setup Windows vérifié ou met à jour l’exécutable portable après confirmation ; enregistrez d’abord les fichiers modifiés. Sous Linux et macOS, le paquet vérifié est téléchargé pour une installation manuelle.
 
 Pour générer un installateur Windows, installer [Inno Setup 6](https://jrsoftware.org/isinfo.php), puis lancer :
 
