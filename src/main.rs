@@ -531,6 +531,7 @@ struct Studio {
     remote_status: String,
     rea_status: String,
     rea_process: Option<std::process::Child>,
+    rea_confirming_setup: bool,
     remote_updates: Vec<Receiver<Result<String, String>>>,
     download_url: String,
     download_filename: String,
@@ -706,6 +707,7 @@ impl Studio {
             remote_status: String::new(),
             rea_status: String::new(),
             rea_process: None,
+            rea_confirming_setup: false,
             remote_updates: Vec::new(),
             download_url: String::new(),
             download_filename: String::new(),
@@ -849,7 +851,7 @@ impl Studio {
                 Ok(result) => completed.push(result),
                 Err(mpsc::TryRecvError::Empty) => pending.push(receiver),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.supabase_auth_status = "La requête Supabase s’est interrompue.".into();
+                    self.supabase_auth_status = "La requête de connexion s’est interrompue.".into();
                 }
             }
         }
@@ -924,8 +926,7 @@ impl Studio {
                 Ok(result) => completed.push(result),
                 Err(mpsc::TryRecvError::Empty) => pending.push(receiver),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.supabase_sync_status =
-                        "La synchronisation Supabase s’est interrompue.".into();
+                    self.supabase_sync_status = "La synchronisation s’est interrompue.".into();
                 }
             }
         }
@@ -1011,8 +1012,7 @@ impl Studio {
                 Ok(result) => completed.push(result),
                 Err(mpsc::TryRecvError::Empty) => pending.push(receiver),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.supabase_upload_status =
-                        "Le téléversement Supabase s’est interrompu.".into();
+                    self.supabase_upload_status = "Le téléversement s’est interrompu.".into();
                 }
             }
         }
@@ -3974,7 +3974,7 @@ impl Studio {
                 ),
                 (
                     SettingsTab::Supabase,
-                    "Supabase",
+                    "Connexion",
                     "cloud authentification conversations pièces jointes",
                 ),
                 (
@@ -4116,9 +4116,9 @@ impl Studio {
             }
             SettingsTab::AgentsSkills => self.builder_panel(ui),
             SettingsTab::Supabase => {
-                ui.heading("Supabase");
+                ui.heading("Connexion");
                 ui.label(&self.supabase_status);
-                ui.label("La clé publishable identifie l’application; elle ne donne pas accès aux données sans session utilisateur et policies RLS.");
+                ui.label("Le service protège les données par compte et règles d’accès.");
                 if let Some(session) = self.supabase_session.as_ref() {
                     ui.label(format!("Connecté · compte {}", session.user_id));
                     if ui.button("Se déconnecter").clicked() {
@@ -4159,7 +4159,7 @@ impl Studio {
                         ui.label(&self.supabase_upload_status);
                     }
                 } else {
-                    ui.label("Connecte-toi avec ton compte Supabase. Le mot de passe n’est gardé qu’en mémoire pendant la connexion.");
+                    ui.label("Connecte-toi avec ton compte. Le mot de passe n’est gardé qu’en mémoire pendant la connexion.");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.supabase_email)
                             .hint_text("E-mail")
@@ -4189,7 +4189,7 @@ impl Studio {
                     ui.label(&self.supabase_auth_status);
                 }
                 ui.separator();
-                ui.label("Applique d’abord la migration `supabase/migrations/20261209140100_studio_ia.sql` dans le SQL Editor du projet. Les conversations restent locales tant que tu ne déclenches pas leur synchronisation. Les projets/fichiers, les réglages cloud et le temps réel ne sont pas encore raccordés.");
+                ui.label("La connexion et la synchronisation nécessitent une configuration initiale du service. Les conversations restent locales tant que tu ne déclenches pas leur synchronisation. Les projets/fichiers, les réglages cloud et le temps réel ne sont pas encore raccordés.");
             }
             SettingsTab::Remote => {
                 ui.heading("Hôtes distants · SSH");
@@ -4345,7 +4345,10 @@ impl Studio {
                 }
             }
             SettingsTab::Rea => {
-                ui.heading("Configurer Rea");
+                ui.heading("Assistant d’installation REA");
+                ui.label(
+                    "Choisis un client, vérifie les prérequis, puis confirme la configuration.",
+                );
                 ui.hyperlink_to("Documentation officielle", "https://rea.tools/get-started/");
                 ui.add_space(10.0);
                 ui.strong("1. Choisir le client");
@@ -4391,30 +4394,62 @@ impl Studio {
                     };
                 }
                 ui.add_space(10.0);
-                ui.strong("3. Examiner puis lancer la configuration");
+                ui.strong("3. Vérifier la cible");
                 ui.label(format!("Dossier de lancement · {}", self.project.display()));
                 ui.monospace(format!(
                     "npx --yes rea-agents setup --client {}",
                     self.settings.rea_client
                 ));
-                ui.label("Rea ouvre son installateur interactif dans un terminal. Il y présente les changements de configuration du client pour validation.");
+                ui.label("L’assistant officiel s’ouvrira dans un terminal après confirmation; tu pourras examiner les changements proposés.");
                 if ui
                     .add_enabled(
                         self.rea_process.is_none(),
-                        egui::Button::new("Lancer la configuration"),
+                        egui::Button::new("Prévisualiser et continuer"),
                     )
                     .clicked()
                 {
-                    match rea::setup(&self.project, &self.settings.rea_client) {
-                        Ok(process) => {
-                            self.rea_process = Some(process);
-                            self.rea_status = "Configuration en cours dans le terminal Rea.".into();
-                        }
-                        Err(error) => self.rea_status = error,
-                    }
+                    self.rea_confirming_setup = true;
                 }
                 if !self.rea_status.is_empty() {
                     ui.label(&self.rea_status);
+                }
+                if self.rea_confirming_setup {
+                    let mut cancel = false;
+                    let mut confirm = false;
+                    egui::Window::new("Confirmer l’installation REA")
+                        .collapsible(false)
+                        .resizable(false)
+                        .show(ctx, |ui| {
+                            ui.label(format!("Client : {}", self.settings.rea_client));
+                            ui.label(format!("Dossier : {}", self.project.display()));
+                            ui.monospace(format!(
+                                "npx --yes rea-agents setup --client {}",
+                                self.settings.rea_client
+                            ));
+                            ui.separator();
+                            ui.label("La commande ouvre l’assistant interactif officiel dans un terminal. Examine les changements qu’il propose avant de les accepter.");
+                            ui.horizontal(|ui| {
+                                if ui.button("Annuler").clicked() {
+                                    cancel = true;
+                                }
+                                if ui.button("Confirmer et ouvrir").clicked() {
+                                    confirm = true;
+                                }
+                            });
+                        });
+                    if cancel {
+                        self.rea_confirming_setup = false;
+                    }
+                    if confirm {
+                        self.rea_confirming_setup = false;
+                        match rea::setup(&self.project, &self.settings.rea_client) {
+                            Ok(process) => {
+                                self.rea_process = Some(process);
+                                self.rea_status = "Assistant REA en cours dans le terminal.".into();
+                            }
+                            Err(error) => self.rea_status = error,
+                        }
+                    }
                 }
             }
             SettingsTab::Downloads => {

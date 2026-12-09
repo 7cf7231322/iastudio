@@ -24,34 +24,39 @@ impl Config {
                     .then(|| Path::new(".env").to_path_buf())
             });
         if let Some(path) = config_path {
-            dotenvy::from_path(&path)
-                .map_err(|error| format!("Impossible de charger {} : {error}", path.display()))?;
+            dotenvy::from_path(&path).map_err(|error| {
+                format!("Impossible de charger la configuration de connexion : {error}")
+            })?;
         }
         let url = env::var("SUPABASE_URL")
             .ok()
             .filter(|value| value.starts_with("https://"))
             .map(|value| value.trim_end_matches('/').to_owned())
-            .ok_or_else(|| "SUPABASE_URL doit être une URL HTTPS".to_owned())?;
+            .ok_or_else(|| {
+                "L’adresse du service de connexion doit être une URL HTTPS.".to_owned()
+            })?;
         let anon_key = env::var("SUPABASE_ANON_KEY")
             .ok()
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "SUPABASE_ANON_KEY n’est pas configurée".to_owned())?;
+            .ok_or_else(|| {
+                "La clé publique du service de connexion n’est pas configurée.".to_owned()
+            })?;
         Self::new(url, anon_key)
     }
 
     fn new(url: String, anon_key: String) -> Result<Self, String> {
         if !(anon_key.starts_with("sb_publishable_") || anon_key.starts_with("eyJ")) {
-            return Err("SUPABASE_ANON_KEY doit être une clé publishable ou anon publique".into());
+            return Err("Utilise une clé publique valide pour le service de connexion.".into());
         }
         if !url.starts_with("https://") {
-            return Err("L’URL Supabase doit utiliser HTTPS".into());
+            return Err("L’adresse du service de connexion doit utiliser HTTPS.".into());
         }
         let url = url.trim_end_matches('/').to_owned();
         Ok(Self { url, anon_key })
     }
 
     pub fn status(&self) -> String {
-        format!("Supabase configuré : {}", self.url)
+        "Service de connexion configuré.".into()
     }
 
     pub fn auth_sign_in(&self, email: &str, password: &str) -> Result<Value, String> {
@@ -98,7 +103,7 @@ impl Config {
         bytes: &[u8],
     ) -> Result<(), String> {
         if !valid_object_name(object_name) {
-            return Err("Nom de pièce jointe Supabase invalide".into());
+            return Err("Nom de pièce jointe invalide.".into());
         }
         let url = format!(
             "{}/storage/v1/object/studio-attachments/{}",
@@ -112,7 +117,7 @@ impl Config {
             .header("Content-Type", "image/png")
             .body(bytes.to_vec())
             .send()
-            .map_err(|error| format!("Échec du téléversement Supabase : {error}"))?;
+            .map_err(|error| format!("Échec du téléversement : {error}"))?;
         Self::parse_response(response).map(|_| ())
     }
 
@@ -128,7 +133,7 @@ impl Config {
         }
         let response = request
             .send()
-            .map_err(|error| format!("Requête Supabase impossible : {error}"))?;
+            .map_err(|error| format!("Requête de connexion impossible : {error}"))?;
         Self::parse_response(response)
     }
 
@@ -136,21 +141,22 @@ impl Config {
         Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|error| format!("Client HTTPS Supabase impossible : {error}"))
+            .map_err(|error| format!("Client HTTPS indisponible : {error}"))
     }
 
     fn parse_response(response: reqwest::blocking::Response) -> Result<Value, String> {
         let status = response.status();
         let body = response
             .text()
-            .map_err(|error| format!("Réponse Supabase illisible : {error}"))?;
+            .map_err(|error| format!("Réponse du service illisible : {error}"))?;
         if !status.is_success() {
-            return Err(format!("Supabase a répondu {status} : {body}"));
+            return Err(format!("Le service a répondu {status} : {body}"));
         }
         if body.is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&body).map_err(|error| format!("Réponse Supabase invalide : {error}"))
+        serde_json::from_str(&body)
+            .map_err(|error| format!("Réponse du service invalide : {error}"))
     }
 }
 
@@ -173,19 +179,20 @@ mod tests {
     #[test]
     fn rejects_server_secret_as_anon_key() {
         for key in ["sb_secret_private", "sbp_personal", "service_role_private"] {
-            assert!(Config::new("https://your-service.example.invalid".into(), key.into()).is_err());
+            assert!(Config::new("https://example.invalid".into(), key.into()).is_err());
         }
     }
 
     #[test]
     fn loads_public_client_configuration() {
         let config = Config::new(
-            "https://your-service.example.invalid/".into(),
+            "https://example.invalid/".into(),
             "sb_publishable_test".into(),
         )
         .unwrap();
-        assert_eq!(config.url, "https://your-service.example.invalid");
+        assert_eq!(config.url, "https://example.invalid");
         assert_eq!(config.anon_key, "sb_publishable_test");
+        assert!(!config.status().to_lowercase().contains("supabase"));
     }
 
     #[test]
