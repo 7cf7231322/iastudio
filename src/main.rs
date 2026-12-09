@@ -2906,7 +2906,7 @@ impl Studio {
                         RichText::new("Ouvre un projet, puis demande à ton agent de l’explorer.")
                             .color(MUTED),
                     );
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("Ouvrir un dossier").clicked() {
                             self.open_folder();
                         }
@@ -3938,7 +3938,7 @@ impl Studio {
     fn settings_window(&mut self, ctx: &egui::Context) {
         let size = ctx.content_rect().size();
         let width = (size.x - 72.0).clamp(550.0, 1150.0);
-        let height = (size.y - 135.0).clamp(330.0, 660.0);
+        let height = (size.y - 175.0).clamp(100.0, 660.0);
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("studio-settings")).show(ctx, |ui| {
             ui.set_width(width);
@@ -4000,39 +4000,43 @@ impl Studio {
                     query.split_whitespace().all(|word| terms.contains(word))
                 })
                 .collect();
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(178.0, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.strong("Catégories");
-                        for &(tab, label, _) in &matches {
-                            ui.selectable_value(&mut self.settings_tab, tab, label);
-                        }
-                    },
-                );
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-                    let visible_tab = matches
-                        .iter()
-                        .find(|(tab, _, _)| *tab == self.settings_tab)
-                        .or_else(|| matches.first())
-                        .map(|&(tab, _, _)| tab);
-                    egui::ScrollArea::vertical()
-                        .id_salt(("settings-content", visible_tab.map(|tab| tab as u8)))
-                        .max_height(height)
-                        .min_scrolled_height(height)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let Some(tab) = visible_tab else {
-                                ui.label("Aucune catégorie trouvée.");
-                                return;
-                            };
-                            self.settings_content(ctx, ui, tab);
-                        });
-                });
-            });
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, height),
+                egui::Layout::left_to_right(egui::Align::Min),
+                |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(178.0, height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.strong("Catégories");
+                            for &(tab, label, _) in &matches {
+                                ui.selectable_value(&mut self.settings_tab, tab, label);
+                            }
+                        },
+                    );
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        let visible_tab = matches
+                            .iter()
+                            .find(|(tab, _, _)| *tab == self.settings_tab)
+                            .or_else(|| matches.first())
+                            .map(|&(tab, _, _)| tab);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("settings-content", visible_tab.map(|tab| tab as u8)))
+                            .max_height(height)
+                            .min_scrolled_height(height)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let Some(tab) = visible_tab else {
+                                    ui.label("Aucune catégorie trouvée.");
+                                    return;
+                                };
+                                self.settings_content(ctx, ui, tab);
+                            });
+                    });
+                },
+            );
             ui.separator();
             if ui.button("Enregistrer les paramètres").clicked() {
                 self.save_settings();
