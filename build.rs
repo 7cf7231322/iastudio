@@ -11,7 +11,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SUPABASE_ANON_KEY");
     println!("cargo:rerun-if-env-changed=GITHUB_REF");
 
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    #[cfg(target_os = "windows")]
+    {
         let mut resources = winres::WindowsResource::new();
         resources
             .set_icon("assets/Studio-IA.ico")
