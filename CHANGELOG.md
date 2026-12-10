@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.6
+## 0.1.7
 
 ### Added
 
@@ -16,6 +16,7 @@
 - Release builds embed the Supabase URL and only an anon/publishable client key, obfuscated in the executable and supplied through GitHub Actions secrets.
 - Windows executables and the setup installer now include the Studio IA application icon.
 - Antigravity CLI responses are read in print mode using the current stream JSON result format.
+- Windows icon resources are excluded from non-Windows build scripts.
 
 ### Limitations
 
@@ -31,7 +32,7 @@
 
 ## Français
 
-### 0.1.6
+### 0.1.7
 
 #### Ajouté
 
@@ -47,6 +48,7 @@
 - Les builds de release intègrent l’URL Supabase et uniquement une clé cliente anon/publishable, obfusquées dans l’exécutable et fournies par les secrets GitHub Actions.
 - L’exécutable Windows et l’installateur affichent maintenant l’icône de Studio IA.
 - Les réponses d’Antigravity CLI utilisent le mode print et son format JSON en flux actuel.
+- Les ressources d’icône Windows sont exclues des scripts de compilation hors Windows.
 
 #### Limites
 
