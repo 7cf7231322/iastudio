@@ -268,6 +268,31 @@ mod document_tests {
 }
 
 #[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    fn item(label: &str, insert: Option<&str>) -> lsp::CompletionItem {
+        lsp::CompletionItem {
+            label: label.into(),
+            detail: None,
+            kind: None,
+            insert_text: insert.map(str::to_owned),
+            raw: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn completion_replaces_typed_fragment_and_places_cursor_after_it() {
+        let (text, cursor) = apply_completion("let x = pri;", 11, &item("println!", None));
+        assert_eq!(text, "let x = println!;");
+        assert_eq!(cursor, 16);
+        let (text, cursor) = apply_completion("a.", 2, &item("len", Some("len()")));
+        assert_eq!(text, "a.len()");
+        assert_eq!(cursor, 7);
+    }
+}
+
+#[cfg(test)]
 mod proposal_preview_tests {
     use super::*;
 
@@ -457,7 +482,16 @@ struct Studio {
     docs: Vec<Document>,
     lsp_clients: HashMap<lsp::Language, lsp::LspClient>,
     lsp_status: HashMap<lsp::Language, String>,
+    /// Diagnostics keyed by `lsp::normalize_uri`.
     lsp_diagnostics: HashMap<String, Vec<lsp::Diagnostic>>,
+    lsp_completion_request: Option<(u64, usize)>,
+    lsp_completions: Vec<lsp::CompletionItem>,
+    lsp_completion_anchor: usize,
+    lsp_action_request: Option<u64>,
+    lsp_actions: Vec<lsp::CodeAction>,
+    /// Normalized URI of the document the suggestion lists belong to.
+    lsp_popup_uri: String,
+    lsp_editor_id: Option<egui::Id>,
     active: Option<usize>,
     file_history: Vec<PathBuf>,
     tree_generation: u64,
@@ -615,6 +649,13 @@ impl Studio {
             lsp_clients: HashMap::new(),
             lsp_status: HashMap::new(),
             lsp_diagnostics: HashMap::new(),
+            lsp_completion_request: None,
+            lsp_completions: Vec::new(),
+            lsp_completion_anchor: 0,
+            lsp_action_request: None,
+            lsp_actions: Vec::new(),
+            lsp_popup_uri: String::new(),
+            lsp_editor_id: None,
             active: None,
             file_history: Vec::new(),
             tree_generation: 0,
@@ -800,15 +841,55 @@ impl Studio {
                         self.lsp_status.insert(language, message);
                     }
                     lsp::LspEvent::Diagnostics(diagnostics) => {
-                        self.lsp_diagnostics
-                            .insert(diagnostics.uri, diagnostics.diagnostics);
+                        self.lsp_diagnostics.insert(
+                            lsp::normalize_uri(&diagnostics.uri),
+                            diagnostics.diagnostics,
+                        );
                     }
-                    lsp::LspEvent::RequestFailed { message, .. }
-                    | lsp::LspEvent::Error(message) => {
+                    lsp::LspEvent::RequestFailed {
+                        request_id,
+                        message,
+                    } => {
+                        if self.lsp_completion_request.map(|(id, _)| id) == Some(request_id) {
+                            self.lsp_completion_request = None;
+                        }
+                        if self.lsp_action_request == Some(request_id) {
+                            self.lsp_action_request = None;
+                        }
                         self.lsp_status
                             .insert(language, format!("Erreur LSP : {message}"));
                     }
-                    lsp::LspEvent::Completions(_) => {}
+                    lsp::LspEvent::Error(message) => {
+                        self.lsp_status
+                            .insert(language, format!("Erreur LSP : {message}"));
+                    }
+                    lsp::LspEvent::Completions(response) => {
+                        if let Some((id, anchor)) = self.lsp_completion_request
+                            && id == response.request_id
+                        {
+                            self.lsp_completion_request = None;
+                            self.lsp_completion_anchor = anchor;
+                            self.lsp_popup_uri = lsp::normalize_uri(&response.uri);
+                            self.lsp_actions.clear();
+                            self.lsp_completions = response.items.into_iter().take(50).collect();
+                            if self.lsp_completions.is_empty() {
+                                self.lsp_status
+                                    .insert(language, "Aucune complétion disponible".into());
+                            }
+                        }
+                    }
+                    lsp::LspEvent::CodeActions(response) => {
+                        if self.lsp_action_request == Some(response.request_id) {
+                            self.lsp_action_request = None;
+                            self.lsp_popup_uri = lsp::normalize_uri(&response.uri);
+                            self.lsp_completions.clear();
+                            self.lsp_actions = response.actions;
+                            if self.lsp_actions.is_empty() {
+                                self.lsp_status
+                                    .insert(language, "Aucune action de code disponible".into());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1326,7 +1407,8 @@ impl Studio {
                                 if let Some(client) = self.lsp_clients.get(&language) {
                                     let _ = client.close_document(&path);
                                 }
-                                self.lsp_diagnostics.remove(&lsp::path_to_file_uri(&path));
+                                self.lsp_diagnostics
+                                    .remove(&lsp::normalize_uri(&lsp::path_to_file_uri(&path)));
                             }
                             self.docs.remove(index);
                             self.active = match self.active {
@@ -1519,6 +1601,12 @@ impl Studio {
             quota_blocked: Default::default(),
             control: Default::default(),
             checkpoint: Vec::new(),
+            images: self
+                .pasted_images
+                .iter()
+                .filter(|image| self.task.contains(&format!("#attachment:{}", image.name)))
+                .map(|image| image.path.clone())
+                .collect(),
             model_efforts: self.catalogues[Provider::Codex as usize]
                 .iter()
                 .map(|model| (model.id.clone(), model.efforts.clone()))
@@ -1529,6 +1617,8 @@ impl Studio {
         }
         let conversation_id = self.active_conversation.clone();
         let user_message = std::mem::take(&mut self.task);
+        // The files now belong to the queued task; the composer starts clean.
+        self.pasted_images.clear();
         self.append_to_conversation(
             &conversation_id,
             ChatMessage {
@@ -2612,8 +2702,8 @@ impl Studio {
         egui::Frame::new()
             .fill(self.settings.theme.surface())
             .stroke(egui::Stroke::new(1.0_f32, self.settings.theme.border()))
-            .corner_radius(14)
-            .inner_margin(egui::Margin::same(10))
+            .corner_radius(22)
+            .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut self.task)
@@ -2729,52 +2819,68 @@ impl Studio {
                             ui.close();
                         }
                     });
-                    let previous = self.director;
-                    provider_picker(ui, "coordinator", &mut self.director);
-                    if previous != self.director {
-                        self.settings.selected_models[previous as usize] = self.model.clone();
-                        self.model = self.settings.selected_models[self.director as usize].clone();
-                        self.custom_model = !self.model.is_empty();
-                        self.save_settings();
-                    }
-                    let index = self.director as usize;
-                    let model_before = self.model.clone();
-                    let refresh = model_picker(
-                        ui,
-                        "director-model",
-                        &mut self.model,
-                        &mut self.custom_model,
-                        &self.catalogues[index],
-                        &self.catalogue_notes[index],
+                    ui.label(
+                        RichText::new(if self.apply {
+                            "Accès complet"
+                        } else {
+                            "Lecture seule"
+                        })
+                        .small()
+                        .color(if self.apply {
+                            self.settings.theme.accent()
+                        } else {
+                            MUTED
+                        }),
                     );
-                    if self.model != model_before {
-                        self.settings.selected_models[index] = self.model.clone();
-                        self.save_settings();
-                    }
-                    if refresh {
-                        self.refresh_catalogue(self.director);
-                    }
-                    let ready = !self.task.trim().is_empty();
-                    if ui
-                        .add_enabled(
-                            ready,
-                            egui::Button::new(
-                                RichText::new(if self.events.is_some() {
-                                    "Mettre en file"
-                                } else {
-                                    "Envoyer"
-                                })
-                                .color(self.settings.theme.accent())
-                                .strong(),
-                            ),
-                        )
-                        .on_hover_text("Envoyer · Entrée")
-                        .clicked()
-                        || (ready && send_key)
-                    {
-                        self.launch();
-                        ui.memory_mut(|memory| memory.request_focus(input_id));
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let ready = !self.task.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                ready,
+                                egui::Button::new(
+                                    RichText::new(if self.events.is_some() {
+                                        "Mettre en file"
+                                    } else {
+                                        "Envoyer"
+                                    })
+                                    .color(self.settings.theme.accent())
+                                    .strong(),
+                                ),
+                            )
+                            .on_hover_text("Envoyer · Entrée")
+                            .clicked()
+                            || (ready && send_key)
+                        {
+                            self.launch();
+                            ui.memory_mut(|memory| memory.request_focus(input_id));
+                        }
+                        let previous = self.director;
+                        provider_picker(ui, "coordinator", &mut self.director);
+                        if previous != self.director {
+                            self.settings.selected_models[previous as usize] = self.model.clone();
+                            self.model =
+                                self.settings.selected_models[self.director as usize].clone();
+                            self.custom_model = !self.model.is_empty();
+                            self.save_settings();
+                        }
+                        let index = self.director as usize;
+                        let model_before = self.model.clone();
+                        let refresh = model_picker(
+                            ui,
+                            "director-model",
+                            &mut self.model,
+                            &mut self.custom_model,
+                            &self.catalogues[index],
+                            &self.catalogue_notes[index],
+                        );
+                        if self.model != model_before {
+                            self.settings.selected_models[index] = self.model.clone();
+                            self.save_settings();
+                        }
+                        if refresh {
+                            self.refresh_catalogue(self.director);
+                        }
+                    });
                 });
                 let attachments = self
                     .sessions
@@ -2988,8 +3094,11 @@ impl Studio {
                         if let Some(client) = self.lsp_clients.get(&language) {
                             let _ = client.close_document(&path);
                         }
-                        self.lsp_diagnostics.remove(&lsp::path_to_file_uri(&path));
+                        self.lsp_diagnostics
+                            .remove(&lsp::normalize_uri(&lsp::path_to_file_uri(&path)));
                     }
+                    self.lsp_completions.clear();
+                    self.lsp_actions.clear();
                     self.docs.remove(index);
                     self.active = self.docs.len().checked_sub(1).map(|last| last.min(index));
                 }
@@ -3008,6 +3117,10 @@ impl Studio {
                     .color(MUTED)
                     .small(),
                 );
+                let doc_uri = lsp::normalize_uri(&lsp::path_to_file_uri(&doc.path));
+                let mut chosen_completion: Option<usize> = None;
+                let mut chosen_action: Option<usize> = None;
+                let mut close_suggestions = false;
                 if let Some(language) = lsp::Language::for_path(&doc.path) {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
@@ -3022,8 +3135,12 @@ impl Studio {
                                 .unwrap_or("En attente"),
                         );
                     });
-                    let uri = lsp::path_to_file_uri(&doc.path);
-                    if let Some(diagnostics) = self.lsp_diagnostics.get(&uri) {
+                    ui.label(
+                        RichText::new("Ctrl+Espace : complétion · Ctrl+. : actions de code")
+                            .small()
+                            .weak(),
+                    );
+                    if let Some(diagnostics) = self.lsp_diagnostics.get(&doc_uri) {
                         for diagnostic in diagnostics.iter().take(4) {
                             let severity = match diagnostic.severity {
                                 Some(lsp::DiagnosticSeverity::Error) => "Erreur",
@@ -3045,6 +3162,85 @@ impl Studio {
                             );
                         }
                     }
+                    if self.lsp_popup_uri == doc_uri
+                        && (!self.lsp_completions.is_empty() || !self.lsp_actions.is_empty())
+                    {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            let title = if self.lsp_actions.is_empty() {
+                                "Complétions"
+                            } else {
+                                "Actions de code"
+                            };
+                            ui.label(RichText::new(title).small().strong());
+                            if ui.small_button("Fermer").clicked() {
+                                close_suggestions = true;
+                            }
+                        });
+                        egui::ScrollArea::vertical()
+                            .id_salt("lsp-suggestions")
+                            .max_height(150.0)
+                            .show(ui, |ui| {
+                                for (index, item) in self.lsp_completions.iter().enumerate() {
+                                    let label = match &item.detail {
+                                        Some(detail) => format!("{}  ·  {detail}", item.label),
+                                        None => item.label.clone(),
+                                    };
+                                    if ui.selectable_label(false, label).clicked() {
+                                        chosen_completion = Some(index);
+                                    }
+                                }
+                                for (index, action) in self.lsp_actions.iter().enumerate() {
+                                    if ui.selectable_label(false, &action.title).clicked() {
+                                        chosen_action = Some(index);
+                                    }
+                                }
+                            });
+                        ui.separator();
+                    }
+                }
+                if close_suggestions {
+                    self.lsp_completions.clear();
+                    self.lsp_actions.clear();
+                }
+                if let Some(index) = chosen_completion
+                    && let Some(item) = self.lsp_completions.get(index).cloned()
+                {
+                    let (text, cursor) =
+                        apply_completion(&doc.text, self.lsp_completion_anchor, &item);
+                    doc.text = text;
+                    lsp_change = Some((doc.path.clone(), doc.text.clone()));
+                    self.lsp_completions.clear();
+                    if let Some(id) = self.lsp_editor_id
+                        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+                    {
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(
+                                egui::text::CCursor::new(cursor),
+                            )));
+                        state.store(ui.ctx(), id);
+                    }
+                }
+                if let Some(index) = chosen_action
+                    && let Some(action) = self.lsp_actions.get(index).cloned()
+                {
+                    match lsp::apply_text_edits(&doc.text, &action.edits) {
+                        Some(text) => {
+                            doc.text = text;
+                            lsp_change = Some((doc.path.clone(), doc.text.clone()));
+                            self.status = format!("Action appliquée : {}", action.title);
+                            self.error = false;
+                        }
+                        None => {
+                            self.status = format!(
+                                "Action impossible (modifications en conflit) : {}",
+                                action.title
+                            );
+                            self.error = true;
+                        }
+                    }
+                    self.lsp_actions.clear();
                 }
                 if let Some(view) = &mut doc.preview {
                     let mut requested = None;
@@ -3098,8 +3294,55 @@ impl Studio {
                     code_editor::show(ui, &doc.path, Some(view.offset), &mut doc.text.as_str());
                     return;
                 }
-                if code_editor::show(ui, &doc.path, None, &mut doc.text) {
+                let want_completion =
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Space));
+                let want_actions =
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Period));
+                let output = code_editor::show_with_cursor(ui, &doc.path, None, &mut doc.text);
+                self.lsp_editor_id = Some(output.id);
+                if output.changed {
                     lsp_change = Some((doc.path.clone(), doc.text.clone()));
+                    self.lsp_completions.clear();
+                    self.lsp_actions.clear();
+                }
+                if (want_completion || want_actions)
+                    && let (Some(cursor), Some(selection), Some(language)) = (
+                        output.cursor,
+                        output.selection,
+                        lsp::Language::for_path(&doc.path),
+                    )
+                    && let Some(client) = self.lsp_clients.get(&language)
+                {
+                    if want_completion {
+                        let position = lsp::position_for_char_index(&doc.text, cursor);
+                        if let Ok(id) = client.request_completion(&doc.path, position) {
+                            self.lsp_completion_request = Some((id, cursor));
+                            self.lsp_popup_uri = doc_uri.clone();
+                        }
+                    } else {
+                        let range = lsp::Range {
+                            start: lsp::position_for_char_index(&doc.text, selection.0),
+                            end: lsp::position_for_char_index(&doc.text, selection.1),
+                        };
+                        let overlapping: Vec<lsp::Diagnostic> = self
+                            .lsp_diagnostics
+                            .get(&doc_uri)
+                            .map(|all| {
+                                all.iter()
+                                    .filter(|d| {
+                                        d.range.start.line <= range.end.line
+                                            && d.range.end.line >= range.start.line
+                                    })
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if let Ok(id) = client.request_code_actions(&doc.path, range, &overlapping)
+                        {
+                            self.lsp_action_request = Some(id);
+                            self.lsp_popup_uri = doc_uri.clone();
+                        }
+                    }
                 }
             }
         });
@@ -4819,6 +5062,30 @@ fn rail_button(ui: &mut egui::Ui, icon: &str, active: bool, label: &str) -> egui
         }
     }
     response.on_hover_text(label)
+}
+
+/// Insert a completion at `anchor` (a character index), replacing the
+/// identifier fragment typed right before it. Returns the new text and the
+/// character index just after the inserted text.
+fn apply_completion(text: &str, anchor: usize, item: &lsp::CompletionItem) -> (String, usize) {
+    let inserted = item
+        .raw
+        .get("textEdit")
+        .and_then(|edit| edit.get("newText"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned)
+        .or_else(|| item.insert_text.clone())
+        .unwrap_or_else(|| item.label.clone());
+    let chars: Vec<char> = text.chars().collect();
+    let anchor = anchor.min(chars.len());
+    let mut start = anchor;
+    while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
+        start -= 1;
+    }
+    let mut result: String = chars[..start].iter().collect();
+    result.push_str(&inserted);
+    result.extend(chars[anchor..].iter());
+    (result, start + inserted.chars().count())
 }
 
 fn provider_name(provider: Provider) -> &'static str {

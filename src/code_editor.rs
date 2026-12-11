@@ -191,7 +191,25 @@ fn highlight(text: &str, language: Language, font: FontId, normal: Color32) -> L
     job
 }
 
+/// Result of showing the editor: whether the text changed, and the primary
+/// cursor and selection as character indices (when the editor has focus state).
+pub struct EditorOutput {
+    pub changed: bool,
+    pub id: egui::Id,
+    pub cursor: Option<usize>,
+    pub selection: Option<(usize, usize)>,
+}
+
 pub fn show(ui: &mut egui::Ui, path: &Path, page: Option<u64>, text: &mut dyn TextBuffer) -> bool {
+    show_with_cursor(ui, path, page, text).changed
+}
+
+pub fn show_with_cursor(
+    ui: &mut egui::Ui,
+    path: &Path,
+    page: Option<u64>,
+    text: &mut dyn TextBuffer,
+) -> EditorOutput {
     let language = Language::detect(path);
     ui.label(
         egui::RichText::new(if page.is_some() {
@@ -240,6 +258,8 @@ pub fn show(ui: &mut egui::Ui, path: &Path, page: Option<u64>, text: &mut dyn Te
         });
     let scroll = frame.inner;
     let changed = scroll.inner.response.changed();
+    let cursor_range = scroll.inner.cursor_range;
+    let editor_id = scroll.inner.response.id;
     let rows = &scroll.inner.galley.rows;
     let origin = scroll.inner.galley_pos.y;
     let viewport = scroll.inner_rect;
@@ -286,7 +306,15 @@ pub fn show(ui: &mut egui::Ui, path: &Path, page: Option<u64>, text: &mut dyn Te
             Color32::from_white_alpha(26),
         );
     }
-    changed
+    EditorOutput {
+        changed,
+        id: editor_id,
+        cursor: cursor_range.map(|range| range.primary.index),
+        selection: cursor_range.map(|range| {
+            let (a, b) = (range.primary.index, range.secondary.index);
+            (a.min(b), a.max(b))
+        }),
+    }
 }
 
 #[cfg(test)]

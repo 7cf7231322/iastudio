@@ -108,6 +108,9 @@ pub struct Run {
     pub control: Arc<std::sync::atomic::AtomicU8>,
     #[serde(default)]
     pub checkpoint: Vec<Checkpoint>,
+    /// Local PNG files pasted into the chat for this task, passed to the CLIs.
+    #[serde(default)]
+    pub images: Vec<PathBuf>,
 }
 
 pub const PAUSE: u8 = 1;
@@ -266,10 +269,12 @@ fn call(
             }
         }
         Provider::Gemini => {
+            let mode = if write { "accept-edits" } else { "default" };
             command.args([
                 "--print=",
                 "--mode",
-                "plan",
+                mode,
+                "--sandbox",
                 "--input-format",
                 "stream-json",
                 "--output-format",
@@ -290,14 +295,17 @@ fn call(
             ]);
         }
     }
+    let images = existing_images(&run.images);
+    add_image_arguments(&mut command, agent.provider, &images);
     if !agent.model.trim().is_empty() {
         command.arg(format!("--model={}", agent.model.trim()));
     }
     if agent.provider == Provider::Codex {
         command.arg("-");
     }
+    let prompt = with_image_references(prompt, &images);
     let effective_prompt = if agent.instructions.trim().is_empty() {
-        prompt.to_owned()
+        prompt
     } else {
         format!(
             "Instructions propres à {} :\n{}\n\n{prompt}",
@@ -380,6 +388,54 @@ fn call(
         }
     }
     result
+}
+
+/// Keep only attachments that still exist as regular files.
+fn existing_images(images: &[PathBuf]) -> Vec<PathBuf> {
+    images
+        .iter()
+        .filter(|path| path.is_file())
+        .cloned()
+        .collect()
+}
+
+/// Give each CLI access to the pasted images. Codex attaches them natively;
+/// Claude Code and Antigravity read them from their directory, which is added
+/// to the folders they may access. Options use the `--name=value` form so a
+/// variadic option cannot swallow the arguments that follow.
+fn add_image_arguments(command: &mut Command, provider: Provider, images: &[PathBuf]) {
+    match provider {
+        Provider::Codex => {
+            for image in images {
+                command.arg(format!("--image={}", image.display()));
+            }
+        }
+        Provider::Claude | Provider::Gemini => {
+            let mut directories: Vec<&Path> =
+                images.iter().filter_map(|image| image.parent()).collect();
+            directories.sort();
+            directories.dedup();
+            for directory in directories {
+                command.arg(format!("--add-dir={}", directory.display()));
+            }
+        }
+    }
+}
+
+/// Name the image files in the prompt so every provider knows what the
+/// `#attachment:` tokens in the request refer to.
+fn with_image_references(prompt: &str, images: &[PathBuf]) -> String {
+    if images.is_empty() {
+        return prompt.to_owned();
+    }
+    let list = images
+        .iter()
+        .map(|image| format!("- {}", image.display()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "Images jointes à la demande (fichiers PNG locaux ; les jetons #attachment:… du message y renvoient). Consulte-les si la demande les concerne :\n{list}\n\n{prompt}"
+    )
 }
 
 fn quota_error(text: &str) -> bool {
@@ -705,10 +761,32 @@ pub fn retry(run: &Run, step: Step, events: &Sender<Event>) {
 pub fn orchestrate(run: &Run, events: &Sender<Event>) {
     let result = if run.apply {
         staged_workflow(run, events)
+    } else if uses_gemini(run) {
+        read_only_workflow(run, events)
     } else {
         workflow(run, events)
     };
     let _ = events.send(Event::Finished(result));
+}
+
+fn uses_gemini(run: &Run) -> bool {
+    run.director.provider == Provider::Gemini
+        || run
+            .specialists
+            .iter()
+            .any(|agent| agent.provider == Provider::Gemini)
+        || run.fallback
+}
+
+fn read_only_workflow(run: &Run, events: &Sender<Event>) -> Result<(), String> {
+    run.control_error()?;
+    let workspace = crate::project_diff::Workspace::create(&run.project)?;
+    let mut isolated_run = run.clone();
+    isolated_run.project = workspace.candidate().to_path_buf();
+    let _ = events.send(Event::Log(
+        "Lecture Antigravity isolée dans une copie temporaire du projet.".into(),
+    ));
+    workflow(&isolated_run, events)
 }
 
 fn staged_workflow(run: &Run, events: &Sender<Event>) -> Result<(), String> {
@@ -997,6 +1075,52 @@ fn workflow(run: &Run, events: &Sender<Event>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn arguments(provider: Provider, images: &[PathBuf]) -> Vec<String> {
+        let mut command = Command::new("cli");
+        add_image_arguments(&mut command, provider, images);
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn images_reach_each_cli_without_swallowing_following_arguments() {
+        let images = [
+            PathBuf::from("C:/data/attachments/a.png"),
+            PathBuf::from("C:/data/attachments/b.png"),
+        ];
+        assert_eq!(
+            arguments(Provider::Codex, &images),
+            [
+                "--image=C:/data/attachments/a.png",
+                "--image=C:/data/attachments/b.png"
+            ]
+        );
+        for provider in [Provider::Claude, Provider::Gemini] {
+            assert_eq!(
+                arguments(provider, &images),
+                ["--add-dir=C:/data/attachments"]
+            );
+        }
+        assert!(arguments(Provider::Claude, &[]).is_empty());
+    }
+
+    #[test]
+    fn prompt_names_images_only_when_present() {
+        assert_eq!(with_image_references("Bonjour", &[]), "Bonjour");
+        let prompt = with_image_references("Bonjour", &[PathBuf::from("x/a.png")]);
+        assert!(prompt.contains("- x/a.png"));
+        assert!(prompt.ends_with("Bonjour"));
+    }
+
+    #[test]
+    fn missing_attachments_are_dropped() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let kept = existing_images(&[file.path().to_path_buf(), PathBuf::from("absent.png")]);
+        assert_eq!(kept, [file.path().to_path_buf()]);
+    }
 
     #[test]
     fn proposal_origin_tracks_the_workflow_writer() {
