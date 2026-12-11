@@ -245,7 +245,6 @@ enum ClientCommand {
 }
 
 struct DocumentState {
-    language_id: &'static str,
     version: i64,
 }
 
@@ -359,6 +358,8 @@ impl LspClient {
 
     /// Request asynchronous shutdown. The worker sends LSP shutdown/exit,
     /// closes the process pipes, and force-terminates a server that does not exit.
+    // Part of the client's public API; dropping the client also shuts it down.
+    #[allow(dead_code)]
     pub fn shutdown(&self) -> Result<(), LspError> {
         if self.stopped.swap(true, Ordering::AcqRel) {
             return Ok(());
@@ -715,13 +716,7 @@ fn process_command(
                 report_failure_from_io(event_tx, "failed to close document before reopening");
                 return false;
             }
-            documents.insert(
-                uri.clone(),
-                DocumentState {
-                    language_id,
-                    version: 1,
-                },
-            );
+            documents.insert(uri.clone(), DocumentState { version: 1 });
             if let Err(error) = send_json(
                 stdin,
                 &json!({"jsonrpc":"2.0","method":"textDocument/didOpen",
