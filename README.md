@@ -15,7 +15,7 @@ Studio IA is a native Rust desktop application built with `eframe`/`egui`; it do
 - `src/rea.rs`: REA prerequisite checks and setup configuration.
 - `src/supabase.rs`: local Supabase configuration and REST/Auth/Storage calls.
 - `src/engine.rs`, `src/models.rs`, `src/sessions.rs`, `src/conversation_history.rs`: orchestration, CLI catalogs, session import, and chat history.
-- `src/lsp.rs`: asynchronous LSP client for basic diagnostics in Rust, Python, JavaScript, TypeScript, and Go.
+- `src/lsp.rs`: asynchronous LSP client for diagnostics, completion, and code actions in Rust, Python, JavaScript, TypeScript, and Go.
 - `assets/`: logo and local Antigravity session reader.
 - `extensions/studio-ia-vscode/`: separate Studio IA extension for VS Code and Cursor. Studio IA itself does **not** host VS Code extensions.
 - `site/`: static GitHub Pages website and guide (HTML/CSS, no JavaScript), in English and French.
@@ -37,7 +37,7 @@ During a task, Studio IA shows active agents and phases and marks proposed files
 
 Agents and skills created in **Settings → Agents & Skills** are stored locally and can be imported/exported as JSON. Active agents can be added to a task team. Agent-specific instructions and selected skills are passed to the model as context. Write access remains governed by the chat's global permission.
 
-Press **Ctrl+V** to add clipboard images to a message. Images are saved locally in the Studio IA attachments folder, and each can be removed before sending.
+Press **Ctrl+V** to add clipboard images to a message. Images are saved locally in the Studio IA attachments folder, and each can be removed before sending. When the message is sent, the files are passed to the model CLIs as local files (`--image` for Codex; a permitted folder and the file paths in the prompt for Claude Code and Antigravity), then cleared from the composer. Whether the model actually reads an image depends on the CLI and the selected model.
 
 ### Supabase (experimental)
 
@@ -45,15 +45,17 @@ Supabase configuration is local to the application. Store `SUPABASE_URL` and `SU
 
 Release builds embed the Supabase URL and public anon/publishable key from the GitHub Actions secrets `SUPABASE_URL` and `SUPABASE_ANON_KEY`; configure both before publishing a version tag. The values are obfuscated in the executable to avoid plain-text strings, but this is not encryption: anyone with the app can recover a public client key. Never provide a `service_role` or other secret key. A local `supabase.env` can override the embedded public configuration.
 
-### Language server diagnostics
+### Language server features
 
-Basic diagnostics are available for Rust, Python, JavaScript, TypeScript, and Go. Studio IA attempts to start `rust-analyzer`, `pyright-langserver`, `typescript-language-server`, or `gopls` when editing the corresponding file. These language servers are **not bundled**; install and configure them separately so they are available in `PATH`. If a server is unavailable, editing still works. This integration does not provide visible completion, code actions, diagnostic range highlighting, or per-server configuration. Other languages, including PowerShell, are not supported by this integration.
+Diagnostics, completion, and code actions are available for Rust, Python, JavaScript, TypeScript, and Go. Studio IA attempts to start `rust-analyzer`, `pyright-langserver`, `typescript-language-server`, or `gopls` when editing the corresponding file. These language servers are **not bundled**; install and configure them separately so they are available in `PATH`. If a server is unavailable, editing still works. Press **Ctrl+Space** in the editor for completion suggestions and **Ctrl+.** for code actions on the selection or the cursor line; click an entry to apply it. Only code actions that edit the current file are offered. This integration does not provide diagnostic range highlighting or per-server configuration. Other languages, including PowerShell, are not supported by this integration.
 
 ### Remote hosts and REA
 
 SSH profiles store metadata and a key-file path, never key contents or passwords. SSH tests use OpenSSH non-interactively; interactive connections open in an external terminal. Studio IA does not provide a remote server daemon. After confirmation, remote setup runs `npx rea-agents setup` on the host for the chosen client. Explicit HTTPS downloads save a file locally without executing it.
 
 REA requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+ according to its official documentation. Use **Settings → REA Integration** to check Node.js and start setup in the current project.
+
+The same tab has a built-in installer that runs without a terminal: **1 · Preview** (read-only `setup --dry-run --json`), **2 · Install…** (asks for confirmation, then runs `setup --yes --json` for the chosen client), and **3 · Diagnostic** (`doctor --json`). Installing is enabled only after a preview with the same client and workflow choice, and each step shows REA's result. The bundled workflow (skill) is optional. Below it, **Analysis software** checks whether Ghidra, Hopper, IDA, JADX, or Kuna is ready for REA (`doctor --provider <tool> --json`), with installation notes and a link to each official page; Studio IA does not install them.
 
 ## Build and release
 
@@ -100,7 +102,7 @@ Studio IA est une application de bureau native écrite en Rust avec `eframe`/`eg
 - `src/rea.rs` : vérification des prérequis et configuration de REA.
 - `src/supabase.rs` : configuration Supabase locale et appels REST/Auth/Storage.
 - `src/engine.rs`, `src/models.rs`, `src/sessions.rs`, `src/conversation_history.rs` : orchestration, catalogues CLI, import de sessions et historique du chat.
-- `src/lsp.rs` : client LSP asynchrone pour les diagnostics de base en Rust, Python, JavaScript, TypeScript et Go.
+- `src/lsp.rs` : client LSP asynchrone pour les diagnostics, la complétion et les actions de code en Rust, Python, JavaScript, TypeScript et Go.
 - `assets/` : logo et lecteur local de sessions Antigravity.
 - `extensions/studio-ia-vscode/` : extension Studio IA séparée pour VS Code et Cursor. Studio IA lui-même **n’héberge pas** d’extensions VS Code.
 - `site/` : site vitrine et guide statiques pour GitHub Pages (HTML/CSS, sans JavaScript), en anglais et en français.
@@ -122,7 +124,7 @@ Pendant une tâche, Studio IA affiche les agents et phases en cours et marque le
 
 Les agents et skills créés dans **Paramètres → Agents & Skills** sont stockés localement et peuvent être importés/exportés en JSON. Les agents actifs peuvent être ajoutés à l’équipe d’une tâche. Leurs instructions et les skills sélectionnés sont transmis comme contexte au modèle. Les autorisations d’écriture restent contrôlées par l’option globale du chat.
 
-**Ctrl+V** ajoute au message les images du presse-papiers. Elles sont enregistrées localement dans le dossier des pièces jointes de Studio IA ; chacune peut être retirée avant l’envoi.
+**Ctrl+V** ajoute au message les images du presse-papiers. Elles sont enregistrées localement dans le dossier des pièces jointes de Studio IA ; chacune peut être retirée avant l’envoi. À l’envoi du message, les fichiers sont transmis aux CLI de modèles comme fichiers locaux (`--image` pour Codex ; un dossier autorisé et les chemins dans le prompt pour Claude Code et Antigravity), puis retirés du champ de saisie. La lecture effective d’une image dépend de la CLI et du modèle choisi.
 
 ### Supabase (expérimental)
 
@@ -130,15 +132,17 @@ La configuration Supabase est locale à l’application. Enregistrez `SUPABASE_U
 
 Les builds de release intègrent l’URL Supabase et la clé publique anon/publishable fournies par les secrets GitHub Actions `SUPABASE_URL` et `SUPABASE_ANON_KEY`; configurez-les avant de publier un tag de version. Les valeurs sont obfusquées dans l’exécutable pour éviter leur affichage en clair, mais ce n’est pas un chiffrement : toute personne ayant l’application peut retrouver une clé cliente publique. Ne fournissez jamais une clé `service_role` ni une autre clé secrète. Un fichier local `supabase.env` peut remplacer cette configuration publique intégrée.
 
-### Diagnostics des serveurs de langage
+### Fonctions des serveurs de langage
 
-Des diagnostics de base sont disponibles pour Rust, Python, JavaScript, TypeScript et Go. Studio IA tente de démarrer `rust-analyzer`, `pyright-langserver`, `typescript-language-server` ou `gopls` pour le fichier correspondant. Ces serveurs ne sont **pas fournis avec l’application** : installez-les et configurez-les séparément pour qu’ils soient disponibles dans `PATH`. Si un serveur est absent, l’édition reste possible. L’intégration n’offre pas de complétion visible, d’actions de code, de surlignage des plages diagnostiquées ni de configuration propre à chaque serveur. Les autres langages, dont PowerShell, ne sont pas pris en charge.
+Les diagnostics, la complétion et les actions de code sont disponibles pour Rust, Python, JavaScript, TypeScript et Go. Studio IA tente de démarrer `rust-analyzer`, `pyright-langserver`, `typescript-language-server` ou `gopls` pour le fichier correspondant. Ces serveurs ne sont **pas fournis avec l’application** : installez-les et configurez-les séparément pour qu’ils soient disponibles dans `PATH`. Si un serveur est absent, l’édition reste possible. Dans l’éditeur, **Ctrl+Espace** propose la complétion et **Ctrl+.** les actions de code pour la sélection ou la ligne du curseur ; un clic sur une entrée l’applique. Seules les actions de code qui modifient le fichier courant sont proposées. L’intégration n’offre pas de surlignage des plages diagnostiquées ni de configuration propre à chaque serveur. Les autres langages, dont PowerShell, ne sont pas pris en charge.
 
 ### Hôtes distants et REA
 
 Les profils SSH stockent les métadonnées et le chemin de clé, jamais le contenu des clés ou des mots de passe. Le test SSH utilise OpenSSH en mode non interactif ; la connexion interactive s’ouvre dans une console externe. Studio IA ne fournit pas de daemon serveur distant. Après confirmation, la préparation distante exécute `npx rea-agents setup` sur l’hôte pour le client choisi. Le téléchargement HTTPS explicite enregistre un fichier localement sans l’exécuter.
 
 REA nécessite Node.js 22.23.4+, 24.22.1+ ou 26.12.1+ selon sa documentation officielle. Utiliser **Paramètres → Intégration Rea** pour vérifier Node.js et lancer le setup dans le projet courant.
+
+Le même onglet propose un installateur intégré, sans terminal : **1 · Aperçu** (`setup --dry-run --json`, lecture seule), **2 · Installer…** (demande une confirmation, puis lance `setup --yes --json` pour le client choisi) et **3 · Diagnostic** (`doctor --json`). L’installation n’est activée qu’après un aperçu du même client et du même choix de workflow, et chaque étape affiche le résultat de REA. Le workflow (skill) fourni est optionnel. Plus bas, **Logiciels d’analyse** vérifie si Ghidra, Hopper, IDA, JADX ou Kuna est prêt pour REA (`doctor --provider <outil> --json`), avec des consignes d’installation et un lien vers chaque page officielle ; Studio IA ne les installe pas.
 
 ## Compilation et releases
 

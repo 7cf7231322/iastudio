@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Built-in REA installer in **Settings → REA Integration**, with no terminal: a read-only preview (`setup --dry-run --json`), an explicit confirmation window, the installation for the chosen client (`setup --yes --json`), and a readiness diagnostic (`doctor --json`). Installation is enabled only after a preview of the same client and workflow choice. The workflow (skill) can be left out. Each step has a 5-minute limit and shows REA's structured result. The previous terminal assistant is still available.
+- **Analysis software** panel in the same tab for Ghidra, Hopper, IDA, JADX, and Kuna: a per-tool readiness check (`doctor --provider <tool> --json`), installation notes for each, and a link to the official page. Studio IA does not install these tools.
+
+### Limitations
+
+- The installer relies on the status values documented by REA (`planned`, `needs_confirmation`, `cancelled`); it has not yet been run against a real REA install.
+
 ## 0.1.8
 
 ### Added
@@ -34,6 +45,17 @@
 - Exécuter le workflow GitHub de release pour confirmer les builds et les assets de chaque plateforme.
 
 ## Français
+
+### Non publié
+
+#### Ajouté
+
+- Installateur REA intégré dans **Paramètres → Intégration Rea**, sans terminal : aperçu en lecture seule (`setup --dry-run --json`), fenêtre de confirmation explicite, installation pour le client choisi (`setup --yes --json`) et diagnostic de disponibilité (`doctor --json`). L’installation n’est activée qu’après un aperçu du même client et du même choix de workflow. Le workflow (skill) peut être omis. Chaque étape est limitée à 5 minutes et affiche le résultat structuré de REA. L’ancien assistant en terminal reste disponible.
+- Panneau **Logiciels d’analyse** dans le même onglet pour Ghidra, Hopper, IDA, JADX et Kuna : vérification par outil (`doctor --provider <outil> --json`), consignes d’installation et lien vers la page officielle. Studio IA n’installe pas ces outils.
+
+#### Limites
+
+- L’installateur s’appuie sur les statuts documentés par REA (`planned`, `needs_confirmation`, `cancelled`) ; il n’a pas encore été exécuté sur une vraie installation REA.
 
 ### 0.1.8
 

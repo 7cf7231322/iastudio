@@ -469,6 +469,14 @@ enum SupabaseAuthAction {
     SignUp,
 }
 
+/// One REA installer step running on a worker thread.
+struct ReaJob {
+    action: rea::Action,
+    client: String,
+    skill: bool,
+    receiver: Receiver<Result<rea::Report, String>>,
+}
+
 struct SupabaseSession {
     user_id: String,
     access_token: String,
@@ -569,6 +577,13 @@ struct Studio {
     rea_status: String,
     rea_process: Option<std::process::Child>,
     rea_confirming_setup: bool,
+    rea_skill: bool,
+    rea_tool: rea::Tool,
+    rea_job: Option<ReaJob>,
+    rea_report: Option<(rea::Action, Result<rea::Report, String>)>,
+    /// Client and skill choice of the last successful preview.
+    rea_previewed: Option<(String, bool)>,
+    rea_confirming_apply: bool,
     remote_updates: Vec<Receiver<Result<String, String>>>,
     download_url: String,
     download_filename: String,
@@ -753,6 +768,12 @@ impl Studio {
             rea_status: String::new(),
             rea_process: None,
             rea_confirming_setup: false,
+            rea_skill: true,
+            rea_tool: rea::Tool::Ghidra,
+            rea_job: None,
+            rea_report: None,
+            rea_previewed: None,
+            rea_confirming_apply: false,
             remote_updates: Vec::new(),
             download_url: String::new(),
             download_filename: String::new(),
@@ -896,6 +917,47 @@ impl Studio {
         if !self.lsp_clients.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
+    }
+
+    fn start_rea_job(&mut self, action: rea::Action) {
+        if self.rea_job.is_some() {
+            return;
+        }
+        let project = self.project.clone();
+        let client = self.settings.rea_client.clone();
+        let skill = self.rea_skill;
+        let (sender, receiver) = mpsc::channel();
+        self.rea_report = None;
+        self.rea_job = Some(ReaJob {
+            action,
+            client: client.clone(),
+            skill,
+            receiver,
+        });
+        thread::spawn(move || {
+            let result = rea::run(&project, action, &client, skill, Duration::from_secs(300));
+            let _ = sender.send(result);
+        });
+    }
+
+    fn poll_rea_job(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.rea_job.take() else {
+            return;
+        };
+        let result = match job.receiver.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => {
+                self.rea_job = Some(job);
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Err("L’étape REA s’est interrompue.".into()),
+        };
+        if job.action == rea::Action::Preview {
+            let planned = result.as_ref().is_ok_and(|report| report.ok);
+            self.rea_previewed = planned.then(|| (job.client.clone(), job.skill));
+        }
+        self.rea_report = Some((job.action, result));
     }
 
     fn start_supabase_auth(&mut self, action: SupabaseAuthAction) {
@@ -4712,6 +4774,137 @@ impl Studio {
                         }
                     }
                 }
+                ui.add_space(14.0);
+                ui.separator();
+                ui.heading("Installateur intégré (sans terminal)");
+                ui.label("Les étapes se déroulent ici : aperçu sans aucune modification, approbation, installation, puis diagnostic. Le client est celui choisi plus haut.");
+                ui.checkbox(
+                    &mut self.rea_skill,
+                    "Installer aussi le workflow (skill) fourni par REA",
+                );
+                let busy = self.rea_job.is_some() || self.rea_process.is_some();
+                let previewed = self.rea_previewed.as_ref()
+                    == Some(&(self.settings.rea_client.clone(), self.rea_skill));
+                let mut start = None;
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("1 · Aperçu (aucune modification)"))
+                        .clicked()
+                    {
+                        start = Some(rea::Action::Preview);
+                    }
+                    if ui
+                        .add_enabled(!busy && previewed, egui::Button::new("2 · Installer…"))
+                        .on_disabled_hover_text(
+                            "Lance d’abord l’aperçu pour ce client et ce choix de workflow.",
+                        )
+                        .clicked()
+                    {
+                        self.rea_confirming_apply = true;
+                    }
+                    if ui
+                        .add_enabled(!busy, egui::Button::new("3 · Diagnostic"))
+                        .clicked()
+                    {
+                        start = Some(rea::Action::Doctor);
+                    }
+                });
+                ui.add_space(10.0);
+                ui.strong("Logiciels d’analyse");
+                ui.label("REA s’appuie sur ces outils pour analyser un programme. Studio IA ne les installe pas : il vérifie, avec REA, lequel est prêt.");
+                ui.add_enabled_ui(!busy, |ui| {
+                    egui::ComboBox::from_id_salt("rea-tool-picker")
+                        .selected_text(self.rea_tool.label())
+                        .show_ui(ui, |ui| {
+                            for tool in rea::Tool::ALL {
+                                ui.selectable_value(&mut self.rea_tool, tool, tool.label());
+                            }
+                        });
+                });
+                ui.label(self.rea_tool.guidance());
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(format!("Vérifier {}", self.rea_tool.label())),
+                        )
+                        .clicked()
+                    {
+                        start = Some(rea::Action::Tool(self.rea_tool));
+                    }
+                    ui.hyperlink_to("Page officielle", self.rea_tool.url());
+                });
+                if let Some(job) = &self.rea_job {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("{} en cours…", job.action.label()));
+                    });
+                }
+                match &self.rea_report {
+                    Some((action, Ok(report))) => {
+                        let color = if report.ok {
+                            egui::Color32::from_rgb(110, 190, 120)
+                        } else {
+                            egui::Color32::from_rgb(230, 120, 110)
+                        };
+                        ui.label(
+                            RichText::new(format!("{} · {}", action.label(), report.status))
+                                .color(color)
+                                .strong(),
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt("rea-report")
+                            .max_height(240.0)
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&report.details).monospace())
+                                        .selectable(true),
+                                );
+                            });
+                    }
+                    Some((action, Err(error))) => {
+                        ui.label(
+                            RichText::new(format!("{} · {error}", action.label()))
+                                .color(egui::Color32::from_rgb(230, 120, 110)),
+                        );
+                    }
+                    None => {}
+                }
+                if self.rea_confirming_apply {
+                    let mut cancel = false;
+                    let mut confirm = false;
+                    egui::Window::new("Installer REA")
+                        .collapsible(false)
+                        .resizable(false)
+                        .show(ctx, |ui| {
+                            ui.label(format!("Client : {}", self.settings.rea_client));
+                            ui.label(format!("Dossier : {}", self.project.display()));
+                            ui.label(if self.rea_skill {
+                                "Avec le workflow (skill) REA."
+                            } else {
+                                "Sans le workflow (skill) REA."
+                            });
+                            ui.separator();
+                            ui.label("REA va modifier la configuration du client choisi, comme dans l’aperçu que tu viens de lire. Une sauvegarde est conservée si un fichier existant est modifié.");
+                            ui.horizontal(|ui| {
+                                if ui.button("Annuler").clicked() {
+                                    cancel = true;
+                                }
+                                if ui.button("Installer").clicked() {
+                                    confirm = true;
+                                }
+                            });
+                        });
+                    if cancel || confirm {
+                        self.rea_confirming_apply = false;
+                    }
+                    if confirm {
+                        start = Some(rea::Action::Apply);
+                    }
+                }
+                if let Some(action) = start {
+                    self.start_rea_job(action);
+                }
             }
             SettingsTab::Downloads => {
                 ui.heading("Installation des fournisseurs");
@@ -5204,6 +5397,7 @@ impl eframe::App for Studio {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.status("Enregistre les fichiers modifiés avant de quitter.", true);
         }
+        self.poll_rea_job(ctx);
         if let Some(process) = &mut self.rea_process {
             match process.try_wait() {
                 Ok(None) => ctx.request_repaint_after(std::time::Duration::from_millis(300)),
