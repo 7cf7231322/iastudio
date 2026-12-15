@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.9
 
 ### Added
 
@@ -46,7 +46,7 @@
 
 ## Français
 
-### Non publié
+### 0.1.9
 
 #### Ajouté
 
